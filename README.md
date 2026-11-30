@@ -208,7 +208,7 @@ See [docs/data_dictionary.md](docs/data_dictionary.md) for the field-level refer
 | 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Not started |
 | 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Not started |
 | 4 | Static interactive dashboard with source/last-run/failure status | Not started |
-| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Not started; you execute Git and Actions |
+| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance |execute Git and Actions |
 | 6 | Forecasting, recommendations, portfolio documentation and resume bullets | Not started |
 
 ## Limitations and non-goals for Phase 1
