@@ -1,0 +1,39 @@
+{
+  "dataset_id": "erm2-nwe9",
+  "required_fields": {
+    "unique_key": "text",
+    "created_date": "calendar_date",
+    "closed_date": "calendar_date",
+    "agency": "text",
+    "complaint_type": "text",
+    "descriptor": "text",
+    "borough": "text",
+    "status": "text",
+    "incident_zip": "text",
+    "community_board": "text",
+    "resolution_action_updated_date": "calendar_date",
+    "latitude": "number",
+    "longitude": "number"
+  },
+  "system_fields": [
+    ":id",
+    ":updated_at"
+  ],
+  "selected_fields": [
+    ":id",
+    ":updated_at",
+    "unique_key",
+    "created_date",
+    "closed_date",
+    "agency",
+    "complaint_type",
+    "descriptor",
+    "borough",
+    "status",
+    "incident_zip",
+    "community_board",
+    "resolution_action_updated_date",
+    "latitude",
+    "longitude"
+  ]
+}
