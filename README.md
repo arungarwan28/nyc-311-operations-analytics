@@ -2,7 +2,7 @@
 
 A Data Analyst portfolio project built on the official NYC 311 service-request dataset. The target product is a public dashboard that shows request volume, resolution performance, borough and agency comparisons, open-request aging, geographic hotspots, trends, data-quality status, and business recommendations.
 
-**Current phase: Phase 1 — foundation and source-contract proof, completed locally.**
+**Current phase: Phase 2 — local backfill and ingestion in progress. Month math, the shared live-contract helper, the DuckDB store, the checkpoint/run-history module, a no-write backfill planner, the created-window CSV transport, the multi-month backfill loop with resume and run history, the backfill CLI, the pre-window open snapshot pipeline, and the approved post-backfill catch-up slice are implemented, including complete-rerun validation of the open snapshot and planned partitions; incremental update, marts, retention, status, and full Phase 2 completion are not. No Phase 2 backfill, snapshot, or catch-up has run live.**
 
 > **GitHub ownership:** this work was prepared locally only. No GitHub repository was created, no commit or branch was pushed, no pull request was merged, no workflow was triggered, and nothing was deployed. All Git and publishing actions remain with you.
 
@@ -20,7 +20,7 @@ Phase 1 de-risks the hardest external dependency before building the warehouse o
 - A bounded `:updated_at` window can be fetched with retry logic and keyset pagination. A live 3,829-row window was fetched in 8 pages with 3,829 unique IDs and an exact source-count match.
 - Rows are normalized, deduplicated on `unique_key`, validated, and written to local Parquet.
 - For a window below the sample cap, the writer rejects a missing source count, a count mismatch, or duplicate `:id` values before writing; the verifier and producer share one reconciliation helper.
-- The local test suite covers schema changes, duplicate handling, negative durations, missing source timestamps, retry behavior, count reconciliation, verifier limits, CLI exit codes, and empty-window failures.
+- The local test suite covers schema changes, duplicate handling, negative durations, missing source timestamps, retry behavior, count reconciliation, verifier limits, CLI exit codes, empty-window failures, catch-up memory preflight, fixed-window repair, history-start routing, and completion invariants.
 
 ### Live verification snapshot (2026-11-30)
 
@@ -85,7 +85,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Expected: **39 passed**.
+Expected: **239 passed**.
 
 ### 4. Probe the live source contract (read-only)
 
@@ -119,12 +119,40 @@ python -m nyc311.cli verify-window \
 
 Observed result: 8 pages, source count 3,829, fetched 3,829, unique IDs 3,829, duplicate rows 0, `ok: true`. Socrata’s visible `:id` strings are not lexicographically monotonic across pages, so completeness is checked against the source count rather than by sorting IDs. The verifier caps a window at 1,000,000 rows; use a narrower window for larger diagnostics.
 
+### 7. Plan the Phase 2 backfill (no writes)
+
+```bash
+python -m nyc311.cli backfill --dry-run --as-of 2026-11-30 --months 24
+```
+
+This prints the 24 monthly windows, target partition paths, the 59 pre-window snapshot months and path, checkpoint/run-history paths, and the executable dry-run command. It does not fetch data or create `data/` directories. The optional `--data-dir` overrides the planned root for review.
+
+### 8. Run a one-month smoke backfill (live; not run yet)
+
+```bash
+python -m nyc311.cli backfill \
+  --as-of 2026-10-31 \
+  --months 1 \
+  --skip-open-snapshot \
+  --data-dir /tmp/nyc311-smoke
+```
+
+This is the acceptance gate before the full run. It uses a throwaway data directory because the checkpoint stores the detail-start anchor: a reduced-month run into the eventual 24-month directory would make the full anchor incompatible. `--skip-open-snapshot` keeps the smoke to detail only and never attempts catch-up. Without that flag, a live `backfill` requires the full 24-month plan and runs the 24 detail months, the pre-window open snapshot, then catch-up; a `--months` value other than 24 is rejected before fetching. The full snapshot-bearing run is shown below but has not been run. A successful month writes its partition, marks the month complete in `state/checkpoint.json`, and appends a `succeeded` entry to `state/runs.json`; the snapshot is written atomically and marks `snapshot_status: complete`. Catch-up refreshes source metadata, fetches the fixed `:updated_at` window in 5,000-row JSON pages with a measured memory preflight, routes rows through the store, then writes the catch-up bounds, watermark, and `backfill_status: complete` to the checkpoint before recording the same run's history. A failure appends a `failed` entry and leaves completed months and any prior snapshot resumable.
+
+```bash
+python -m nyc311.cli backfill --as-of 2026-11-30 --months 24
+```
+
+Catch-up is automatic in this full run. `--skip-open-snapshot` reports `catchup_status: skipped` and leaves the checkpoint in progress. No Phase 2 backfill, snapshot, or catch-up has run live.
+
 ### Optional configuration
 
 Copy `.env.example` to `.env` for documentation, but the code reads environment variables directly; it does not auto-load `.env`. Export values in your shell if needed. `SOCRATA_APP_TOKEN` is optional and should never be committed.
 
 ```bash
 export SOCRATA_APP_TOKEN="..."
+export NYC311_OVERLAP_MINUTES=15
+export NYC311_CATCHUP_MEMORY_LIMIT_MB=1024
 ```
 
 ## Project layout
@@ -134,27 +162,44 @@ export SOCRATA_APP_TOKEN="..."
 ├── config/
 │   └── schema_manifest.json   # pinned dataset id, required fields/types, selected fields
 ├── nyc311/
-│   ├── cli.py                 # probe, fetch-sample, verify-window, show-config
+│   ├── backfill.py            # pure 24-month/open-snapshot planner
+│   ├── backfill_run.py        # detail/snapshot/catch-up executor: resume, commit, history
+│   ├── incremental.py         # fixed-window catch-up: fetch, preflight, apply
+│   ├── checkpoint.py          # atomic checkpoint and bounded run history
+│   ├── cli.py                 # probe, sample, verify, backfill run/dry run, config
 │   ├── config.py              # environment-driven settings
+│   ├── contract.py            # shared live metadata/system-field contract check
 │   ├── errors.py              # expected pipeline exceptions
 │   ├── ingest.py              # probe, shared reconciliation, bounded sample write
+│   ├── paths.py               # data-directory layout shared by planning and store
+│   ├── periods.py             # NYC-local month math and 24-month planning
 │   ├── schema.py              # metadata/system-field contract checks
-│   ├── socrata.py             # retrying API client and keyset pagination
+│   ├── socrata.py            # retrying JSON/CSV client and keyset pagination
+│   ├── store.py               # DuckDB UPSERT and detail/snapshot/quarantine routing
 │   └── validate.py            # typing, dedupe, derived fields, validation
 ├── tests/
 │   ├── conftest.py
 │   ├── fixtures/sample_page.json
+│   ├── test_backfill.py
+│   ├── test_backfill_run.py
+│   ├── test_checkpoint.py
 │   ├── test_cli.py
+│   ├── test_config.py
+│   ├── test_contract.py
+│   ├── test_incremental.py
 │   ├── test_ingest.py
+│   ├── test_periods.py
 │   ├── test_schema.py
 │   ├── test_socrata.py
+│   ├── test_store.py
 │   └── test_validate.py
 ├── data/raw/                  # local only; ignored by Git
 │   └── .gitkeep
 ├── docs/
 │   ├── architecture.md
 │   ├── data_dictionary.md
-│   └── phase-01.md
+│   ├── phase-01.md
+│   └── phase-02-plan.md
 ├── .env.example
 ├── .gitignore
 ├── .python-version
@@ -205,10 +250,10 @@ See [docs/data_dictionary.md](docs/data_dictionary.md) for the field-level refer
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Foundation, live schema/system-field proof, bounded Parquet sample, tests | Complete locally |
-| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Not started |
+| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | In progress — store, checkpoint/run history, dry-run planner, created-window transport, multi-month loop/CLI, open snapshot pipeline, and catch-up slice verified; no Phase 2 backfill/snapshot/catch-up live run |
 | 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Not started |
 | 4 | Static interactive dashboard with source/last-run/failure status | Not started |
-| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance |execute Git and Actions |
+| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Not started; you execute Git and Actions |
 | 6 | Forecasting, recommendations, portfolio documentation and resume bullets | Not started |
 
 ## Limitations and non-goals for Phase 1
@@ -236,3 +281,4 @@ The dataset is public and contains no customer-identifying information. Historic
 - [Architecture and design decisions](docs/architecture.md)
 - [Data dictionary](docs/data_dictionary.md)
 - [Phase 1 implementation and test log](docs/phase-01.md)
+- [Phase 2 implementation plan](docs/phase-02-plan.md)

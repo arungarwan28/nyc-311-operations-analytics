@@ -10,3 +10,7 @@ htmlcov/
 
 data/raw/*
 !data/raw/.gitkeep
+data/curated/
+data/mart/
+data/state/
+data/quarantine/

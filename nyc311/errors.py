@@ -19,3 +19,7 @@ class ValidationError(NYC311Error):
 
 class IngestError(NYC311Error):
     """The ingestion window could not produce usable data."""
+
+
+class CheckpointError(NYC311Error):
+    """Checkpoint or run-history state is missing, invalid, or incompatible."""

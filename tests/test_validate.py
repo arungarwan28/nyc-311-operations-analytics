@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pandas as pd
+import pytest
 
 from nyc311.validate import (
     clean_page,
@@ -57,6 +58,34 @@ def test_clean_page_reports_warnings_without_failing(
     assert result.negative_durations == 1
     assert result.missing_created_date == 1
     assert len(frame) == 4
+
+
+def test_clean_page_rejects_unparseable_local_timestamps(
+    sample_rows: list[dict], manifest: dict
+) -> None:
+    bad_row = dict(sample_rows[0])
+    bad_row["created_date"] = "not-a-date"
+    bad_row[":id"] = "row-bad-date"
+    bad_row[":updated_at"] = "2026-11-22T11:00:00.000"
+
+    _, result = clean_page([bad_row], manifest["selected_fields"])
+
+    assert not result.ok
+    assert any("unparseable created_date" in error for error in result.errors)
+
+
+def test_clean_page_rejects_unparseable_closed_date(
+    sample_rows: list[dict], manifest: dict
+) -> None:
+    bad_row = dict(sample_rows[0])
+    bad_row["closed_date"] = "not-a-date"
+    bad_row[":id"] = "row-bad-closed-date"
+    bad_row[":updated_at"] = "2026-11-22T11:00:00.000"
+
+    _, result = clean_page([bad_row], manifest["selected_fields"])
+
+    assert not result.ok
+    assert any("unparseable closed_date" in error for error in result.errors)
 
 
 def test_null_unique_key_is_critical(
