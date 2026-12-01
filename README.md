@@ -2,9 +2,9 @@
 
 A Data Analyst portfolio project built on the official NYC 311 service-request dataset. The target product is a public dashboard that shows request volume, resolution performance, borough and agency comparisons, open-request aging, geographic hotspots, trends, data-quality status, and business recommendations.
 
-**Current phase: Phase 2 — local backfill and ingestion in progress. Month math, the shared live-contract helper, the DuckDB store, the checkpoint/run-history module, a no-write backfill planner, the created-window CSV transport, the multi-month backfill loop with resume and run history, the backfill CLI, the pre-window open snapshot pipeline, and the approved post-backfill catch-up slice are implemented, including complete-rerun validation of the open snapshot and planned partitions; incremental update, marts, retention, status, and full Phase 2 completion are not. No Phase 2 backfill, snapshot, or catch-up has run live.**
+**Current phase: Phase 2 — local backfill and ingestion in progress. Month math, the shared live-contract helper, the DuckDB store, the checkpoint/run-history module, a no-write backfill planner, the created-window CSV transport, the multi-month backfill loop with resume and run history, the backfill CLI, the pre-window open snapshot pipeline, and the approved post-backfill catch-up slice are implemented and tested. The daily incremental `update` command, analytical marts, raw-batch retention, the `status` command, and full Phase 2 completion remain unfinished. No Phase 2 backfill, snapshot, or catch-up has run live.**
 
-> **GitHub ownership:** this work was prepared locally only. No GitHub repository was created, no commit or branch was pushed, no pull request was merged, no workflow was triggered, and nothing was deployed. All Git and publishing actions remain with you.
+> **GitHub status (2026-12-01):** The project is published in the public GitHub repository on branch `phase2-repo-update`, with pull request #1 open against `main`. The Phase 2 automated test suite has been independently verified with 239 passing tests. No live backfill, production deployment, or GitHub Actions workflow run has been performed.
 
 ## Business question
 
