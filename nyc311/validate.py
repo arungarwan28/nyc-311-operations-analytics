@@ -59,6 +59,25 @@ def _parse_local_timestamps(series: pd.Series) -> pd.Series:
     return parsed
 
 
+def _malformed_local_timestamp_counts(
+    rows: list[dict[str, Any]],
+    selected_fields: Sequence[str],
+) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for field_name in NYC_LOCAL_TIMESTAMP_FIELDS:
+        if field_name not in selected_fields:
+            continue
+        values = pd.Series([row.get(field_name) for row in rows])
+        non_null = values.notna()
+        if not non_null.any():
+            continue
+        parsed = pd.to_datetime(values, errors="coerce")
+        malformed = int((non_null & parsed.isna()).sum())
+        if malformed:
+            counts[field_name] = malformed
+    return counts
+
+
 def normalize_rows(
     rows: list[dict[str, Any]],
     selected_fields: Sequence[str],
@@ -223,6 +242,13 @@ def clean_page(
     result = validate_batch(
         deduped, rows_in=rows_in, duplicates_removed=duplicates_removed
     )
+    malformed = _malformed_local_timestamp_counts(rows, selected_fields)
+    for field_name, count in malformed.items():
+        result.errors.append(
+            f"{count} row(s) have an unparseable {field_name}"
+        )
+    if malformed:
+        result.ok = False
     if null_keys:
         result.errors.append(
             f"{null_keys} row(s) were dropped because unique_key was null/blank"

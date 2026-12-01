@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import csv
+import io
 import logging
 import random
 import time
@@ -10,7 +12,7 @@ from typing import Any, Callable, Iterator, Sequence
 
 import requests
 
-from .config import Settings
+from .config import MAX_SOCRATA_PAGE_SIZE, Settings
 from .errors import SocrataError
 
 logger = logging.getLogger(__name__)
@@ -26,15 +28,49 @@ def _soql_utc(value: datetime) -> str:
     return value.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
 
 
+def _soql_local(value: datetime) -> str:
+    """Format a naive NYC wall-clock timestamp for floating source fields.
+
+    ``created_date`` and ``closed_date`` are floating timestamps: they carry no
+    zone, so the query must compare the wall-clock text exactly as stored.
+    Converting an aware datetime here would silently shift the window.
+    """
+
+    if value.tzinfo is not None:
+        raise ValueError(
+            "floating source timestamps must be naive NYC wall-clock"
+        )
+    # Keep milliseconds: backfill upper bounds come from a run timestamp, and
+    # truncating to whole seconds would silently shrink the month window.
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3]
+
+
 def _escape_soql_text(value: Any) -> str:
     return str(value).replace("'", "''")
+
+
+def _created_where(start: datetime, end: datetime, open_only: bool) -> str:
+    if start.tzinfo is not None or end.tzinfo is not None:
+        raise ValueError(
+            "created_date bounds must be naive NYC wall-clock datetimes"
+        )
+    if start >= end:
+        raise ValueError("start must be earlier than end")
+    where = (
+        f"created_date >= '{_soql_local(start)}' "
+        f"AND created_date < '{_soql_local(end)}'"
+    )
+    if open_only:
+        where += " AND closed_date IS NULL"
+    return where
 
 
 class SocrataClient:
     """Small client with retries, metadata access, and keyset pagination.
 
-    The client intentionally exposes only the calls Phase 1 needs. Ingestion
-    logic remains in ``ingest.py`` so the transport is easy to test.
+    The client intentionally exposes only the transport calls the local
+    pipeline needs. Ingestion logic remains in ``ingest.py`` so the transport
+    is easy to test.
     """
 
     def __init__(
@@ -62,17 +98,29 @@ class SocrataClient:
         delay += random.uniform(0, 0.5)
         self._sleep(delay)
 
-    def _get_json(
-        self, url: str, params: dict[str, Any] | None = None
+    def _load(
+        self,
+        url: str,
+        params: dict[str, Any] | None,
+        *,
+        parse: Callable[[requests.Response], Any],
+        timeout: int | None = None,
+        headers: dict[str, str] | None = None,
     ) -> Any:
+        """Fetch and parse one response, bounded by ``max_retries`` attempts."""
+
         last_error: Exception | None = None
+        request_timeout = (
+            self.settings.timeout_seconds if timeout is None else timeout
+        )
 
         for attempt in range(1, self.settings.max_retries + 1):
             try:
                 response = self.session.get(
                     url,
                     params=params,
-                    timeout=self.settings.timeout_seconds,
+                    timeout=request_timeout,
+                    headers=headers,
                 )
             except requests.RequestException as exc:
                 last_error = exc
@@ -109,21 +157,48 @@ class SocrataClient:
                 )
 
             try:
-                return response.json()
+                return parse(response)
             except ValueError as exc:
                 last_error = exc
                 if attempt >= self.settings.max_retries:
                     break
                 logger.warning(
-                    "Socrata returned invalid JSON (attempt %s/%s); retrying",
+                    "Socrata returned an unparseable response "
+                    "(attempt %s/%s): %s",
                     attempt,
                     self.settings.max_retries,
+                    exc,
                 )
                 self._wait(attempt, None)
 
         raise SocrataError(
             f"Socrata request failed after {self.settings.max_retries} attempts: "
             f"{last_error}"
+        )
+
+    def _get_json(
+        self, url: str, params: dict[str, Any] | None = None
+    ) -> Any:
+        return self._load(url, params, parse=lambda response: response.json())
+
+    def _get_csv(
+        self, url: str, params: dict[str, Any]
+    ) -> list[dict[str, Any]]:
+        def parse(response: requests.Response) -> list[dict[str, Any]]:
+            text = response.content.decode("utf-8-sig")
+            try:
+                return [
+                    dict(row) for row in csv.DictReader(io.StringIO(text))
+                ]
+            except csv.Error as exc:
+                raise ValueError(f"Invalid CSV response: {exc}") from exc
+
+        return self._load(
+            url,
+            params,
+            parse=parse,
+            timeout=self.settings.backfill_timeout_seconds,
+            headers={"Accept": "text/csv"},
         )
 
     def metadata(self) -> dict[str, Any]:
@@ -159,11 +234,7 @@ class SocrataClient:
             raise SocrataError("Recent-sample response was not a JSON array")
         return rows[0] if rows else None
 
-    def count_updated_window(self, start: datetime, end: datetime) -> int:
-        where = (
-            f":updated_at > '{_soql_utc(start)}' "
-            f"AND :updated_at <= '{_soql_utc(end)}'"
-        )
+    def _count(self, where: str) -> int:
         rows = self._get_json(
             self.settings.resource_url,
             params={"$select": "count(*)", "$where": where},
@@ -175,6 +246,37 @@ class SocrataClient:
             return int(float(value))
         except (TypeError, ValueError) as exc:
             raise SocrataError(f"Unexpected count value: {rows[0]!r}") from exc
+
+    def count_updated_window(self, start: datetime, end: datetime) -> int:
+        where = (
+            f":updated_at > '{_soql_utc(start)}' "
+            f"AND :updated_at <= '{_soql_utc(end)}'"
+        )
+        return self._count(where)
+
+    def count_created_window(
+        self,
+        start: datetime,
+        end: datetime,
+        *,
+        open_only: bool = False,
+    ) -> int:
+        """Count source rows whose floating ``created_date`` is in the window."""
+
+        return self._count(_created_where(start, end, open_only))
+
+    def count_open_before(self, cutoff: datetime) -> int:
+        """Count requests created before ``cutoff`` that are still open."""
+
+        if cutoff.tzinfo is not None:
+            raise ValueError(
+                "created_date cutoff must be naive NYC wall-clock"
+            )
+        where = (
+            f"created_date < '{_soql_local(cutoff)}' "
+            "AND closed_date IS NULL"
+        )
+        return self._count(where)
 
     def iter_updated_window(
         self,
@@ -249,3 +351,90 @@ class SocrataClient:
                 break
             if max_rows is not None and fetched >= max_rows:
                 break
+
+    def _iter_window(
+        self,
+        where: str,
+        select_fields: Sequence[str],
+        *,
+        page_size: int,
+        max_rows: int | None,
+    ) -> Iterator[list[dict[str, Any]]]:
+        last_id: str | None = None
+        fetched = 0
+
+        while True:
+            page_where = where
+            if last_id is not None:
+                page_where += f" AND :id > '{_escape_soql_text(last_id)}'"
+
+            rows = self._get_csv(
+                self.settings.resource_csv_url,
+                params={
+                    "$select": ",".join(select_fields),
+                    "$where": page_where,
+                    "$order": ":id",
+                    "$limit": page_size,
+                },
+            )
+            if not rows:
+                break
+
+            if max_rows is not None:
+                remaining = max_rows - fetched
+                if remaining <= 0:
+                    break
+                if len(rows) > remaining:
+                    rows = rows[:remaining]
+
+            for row in rows:
+                row_id = row.get(":id")
+                if row_id is None or str(row_id) == "":
+                    raise SocrataError(
+                        "Socrata CSV page is missing the :id system field"
+                    )
+
+            yield rows
+            fetched += len(rows)
+
+            next_id = str(rows[-1][":id"])
+            if next_id == last_id:
+                raise SocrataError("Socrata keyset pagination did not advance")
+            last_id = next_id
+
+            if len(rows) < page_size:
+                break
+            if max_rows is not None and fetched >= max_rows:
+                break
+
+    def iter_created_window(
+        self,
+        start: datetime,
+        end: datetime,
+        select_fields: Sequence[str],
+        *,
+        page_size: int = MAX_SOCRATA_PAGE_SIZE,
+        max_rows: int | None = None,
+        open_only: bool = False,
+    ) -> Iterator[list[dict[str, Any]]]:
+        """Yield CSV pages of rows whose floating ``created_date`` is in range.
+
+        Pages use ``:id`` keyset ordering with 50,000 rows by default and the
+        longer backfill timeout, because a valid 50k CSV page can exceed the
+        normal JSON timeout.
+        """
+
+        if ":id" not in select_fields:
+            raise ValueError(
+                "select_fields must include ':id' for keyset pagination"
+            )
+        if not 1 <= page_size <= MAX_SOCRATA_PAGE_SIZE:
+            raise ValueError(
+                f"page_size must be between 1 and {MAX_SOCRATA_PAGE_SIZE}"
+            )
+        return self._iter_window(
+            _created_where(start, end, open_only),
+            select_fields,
+            page_size=page_size,
+            max_rows=max_rows,
+        )

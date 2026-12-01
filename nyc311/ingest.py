@@ -10,13 +10,9 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .contract import verify_contract
 from .errors import IngestError, SchemaError, SocrataError, ValidationError
-from .schema import (
-    check_metadata,
-    check_system_fields,
-    load_manifest,
-    metadata_columns,
-)
+from .schema import load_manifest, metadata_columns
 from .socrata import SocrataClient
 from .validate import clean_page
 
@@ -39,28 +35,9 @@ def _schema_failure_message(schema_errors: list[str], system_errors: list[str]) 
     return " | ".join(parts) or "source contract check failed"
 
 
-def _load_contract(
-    settings: Settings,
-    manifest: dict[str, Any],
-    client: SocrataClient,
-) -> tuple[dict[str, Any], Any, dict[str, Any] | None, Any]:
-    """Read metadata and hidden-field samples exactly once for a check."""
+def row_ids(rows: list[dict[str, Any]]) -> list[str]:
+    """Return every ``:id`` in a page, failing when one is missing."""
 
-    manifest_dataset_id = manifest["dataset_id"]
-    if manifest_dataset_id != settings.dataset_id:
-        raise SchemaError(
-            f"Manifest dataset {manifest_dataset_id!r} does not match settings "
-            f"{settings.dataset_id!r}"
-        )
-
-    metadata = client.metadata()
-    schema = check_metadata(metadata, manifest)
-    sample = client.recent_sample([":id", ":updated_at", "unique_key"])
-    system = check_system_fields(sample, manifest)
-    return metadata, schema, sample, system
-
-
-def _row_ids(rows: list[dict[str, Any]]) -> list[str]:
     ids: list[str] = []
     for row in rows:
         row_id = row.get(":id")
@@ -70,9 +47,11 @@ def _row_ids(rows: list[dict[str, Any]]) -> list[str]:
     return ids
 
 
-def _reconcile_ids(
+def reconcile_ids(
     ids: list[str], source_count: int | None
 ) -> dict[str, Any]:
+    """Compare fetched ids with the source count and flag duplicates."""
+
     unique_ids = len(set(ids))
     duplicate_rows = len(ids) - unique_ids
     errors: list[str] = []
@@ -99,7 +78,11 @@ def probe_dataset(
     settings = settings or Settings.from_env()
     manifest = load_manifest()
     client = client or SocrataClient(settings)
-    metadata, schema, sample, system = _load_contract(settings, manifest, client)
+    contract = verify_contract(settings, manifest, client)
+    metadata = contract.metadata
+    schema = contract.schema
+    sample = contract.sample
+    system = contract.system
 
     source_updated_at: datetime | None = None
     source_error: str | None = None
@@ -165,13 +148,13 @@ def verify_window(
         max_rows=MAX_VERIFY_ROWS + 1,
     ):
         pages += 1
-        ids.extend(_row_ids(page))
+        ids.extend(row_ids(page))
         if len(ids) > MAX_VERIFY_ROWS:
             raise ValueError(
                 f"window exceeded the verifier cap of {MAX_VERIFY_ROWS:,} rows"
             )
 
-    reconciliation = _reconcile_ids(ids, source_count)
+    reconciliation = reconcile_ids(ids, source_count)
     return {
         "window_start_utc": start.isoformat(),
         "window_end_utc": end.isoformat(),
@@ -200,11 +183,13 @@ def fetch_sample(
     settings = settings or Settings.from_env()
     manifest = load_manifest(manifest_path)
     client = client or SocrataClient(settings)
-    metadata, schema, _sample, system = _load_contract(settings, manifest, client)
-    if not schema.ok or not system.ok:
-        raise SchemaError(_schema_failure_message(schema.errors, system.errors))
+    contract = verify_contract(settings, manifest, client)
+    if not contract.schema.ok or not contract.system.ok:
+        raise SchemaError(
+            _schema_failure_message(contract.schema.errors, contract.system.errors)
+        )
 
-    source_updated_at = client.source_updated_at(metadata)
+    source_updated_at = client.source_updated_at(contract.metadata)
     window_end = source_updated_at
     window_start = window_end - timedelta(hours=hours)
     page_size = min(limit, settings.page_size, 5_000)
@@ -231,7 +216,7 @@ def fetch_sample(
             "increase --hours or verify the source update time"
         )
 
-    ids = _row_ids(rows)
+    ids = row_ids(rows)
     source_window_rows: int | None = None
     count_warning: str | None = None
     try:
@@ -244,14 +229,14 @@ def fetch_sample(
         source_window_rows is None or source_window_rows > len(rows)
     )
     if limited:
-        reconciliation = _reconcile_ids(ids, None)
+        reconciliation = reconcile_ids(ids, None)
     else:
         if source_window_rows is None:
             raise ValidationError(
                 "Could not verify completeness: source count unavailable; "
                 "refusing to write a non-capped batch"
             )
-        reconciliation = _reconcile_ids(ids, source_window_rows)
+        reconciliation = reconcile_ids(ids, source_window_rows)
     if not reconciliation["ok"]:
         raise ValidationError(
             "Pagination incomplete: " + "; ".join(reconciliation["errors"])
@@ -290,7 +275,7 @@ def fetch_sample(
         "window_start_utc": window_start.isoformat(),
         "window_end_utc": window_end.isoformat(),
         "fetched_at_utc": ingested_at.isoformat(),
-        "schema_hash": schema.schema_hash,
+        "schema_hash": contract.schema.schema_hash,
         "rows_fetched": len(rows),
         "rows_written": len(clean_frame),
         "source_window_rows": source_window_rows,
