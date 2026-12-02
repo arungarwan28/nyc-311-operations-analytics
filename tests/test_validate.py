@@ -88,6 +88,23 @@ def test_clean_page_rejects_unparseable_closed_date(
     assert any("unparseable closed_date" in error for error in result.errors)
 
 
+def test_blank_local_timestamps_are_missing_not_malformed(
+    sample_rows: list[dict], manifest: dict
+) -> None:
+    row = dict(sample_rows[0])
+    row["closed_date"] = ""
+    row["resolution_action_updated_date"] = "   "
+    row[":id"] = "row-blank-dates"
+    row[":updated_at"] = "2026-11-22T11:00:00.000"
+
+    frame, result = clean_page([row], manifest["selected_fields"])
+
+    assert result.ok
+    assert pd.isna(frame.iloc[0]["closed_date"])
+    assert pd.isna(frame.iloc[0]["resolution_action_updated_date"])
+    assert not any("unparseable" in error for error in result.errors)
+
+
 def test_null_unique_key_is_critical(
     sample_rows: list[dict], manifest: dict
 ) -> None:

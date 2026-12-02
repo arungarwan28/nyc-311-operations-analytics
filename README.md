@@ -85,7 +85,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Expected: **239 passed**.
+Expected: **240 passed**.
 
 ### 4. Probe the live source contract (read-only)
 
