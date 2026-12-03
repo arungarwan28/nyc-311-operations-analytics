@@ -1,6 +1,6 @@
 # Phase 2 — Daily incremental update slice
 
-**Status: proposed. Not implemented. No live fetch, data run, Git, Actions, or deployment action has been taken for this slice.**
+**Status: implemented 2026-12-03 with deterministic tests, together with the smoke mart, `status`, and global validation. No live update has run; the backfill acceptance run and the first live update remain user-run steps.**
 
 This follows the approved Phase 2 plan (`docs/phase-02-plan.md`) and the completed catch-up slice (`docs/phase-02-catch-up-slice.md`). It adds the local daily `update` command on top of the proven fixed-window fetch and store apply path.
 
@@ -249,7 +249,7 @@ This slice stops after:
 - documentation records the implemented behavior;
 - no live `update`, no live metadata/window fetch, no data write, no Git, Actions, or deployment action has been taken.
 
-The first live update remains a separate user-run acceptance action after the backfill acceptance checks pass. The mart and `status` command remain unimplemented and must be planned separately before Phase 2 completion is claimed.
+The first live update remains a separate user-run acceptance action after the backfill acceptance checks pass. The mart, `status`, and global validation are implemented in the same push; Phase 2 completion still depends on live acceptance evidence.
 
 ## Risks and limits
 

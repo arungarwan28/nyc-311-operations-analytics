@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
 import duckdb
@@ -610,3 +611,219 @@ def apply_changes(
         snapshot_closed=snapshot.closed,
         quarantined=quarantined,
     )
+
+
+@dataclass(frozen=True)
+class StoreValidation:
+    """Read-only cross-partition and snapshot invariants."""
+
+    partitions: tuple[str, ...]
+    partition_rows: int
+    detail_rows: int
+    duplicate_keys: int
+    snapshot_rows: int
+    overlap_keys: int
+    quarantine_rows: int
+    problems: tuple[str, ...]
+
+    @property
+    def ok(self) -> bool:
+        return not self.problems
+
+
+def validate_store(
+    paths: DataPaths,
+    detail_start: date,
+    history_start: date | None = None,
+) -> StoreValidation:
+    """Check the whole store without writing anything.
+
+    Reports problems instead of raising so ``status`` can describe an empty or
+    incomplete directory. Callers that need to fail closed check ``ok``.
+    """
+
+    problems: list[str] = []
+    partition_paths = sorted(paths.requests_dir.glob("*.parquet"))
+    partition_rows = 0
+    partition_errors = 0
+    for path in partition_paths:
+        try:
+            frame = read_partition(path)
+        except Exception as exc:  # noqa: BLE001 - report, do not abort the scan
+            partition_errors += 1
+            problems.append(f"{path.name}: {exc}")
+        else:
+            partition_rows += 0 if frame is None else len(frame)
+    if not partition_paths:
+        problems.append("no detail partitions found")
+    for path in partition_paths:
+        partition_month = _month_from_partition_path(path)
+        if partition_month is not None and partition_month < detail_start:
+            problems.append(
+                f"{path.name} is before detail_start "
+                f"{detail_start.isoformat()}"
+            )
+
+    detail_rows = 0
+    duplicate_keys = 0
+    pattern = str(paths.requests_dir / "*.parquet")
+    if partition_paths:
+        try:
+            connection = duckdb.connect()
+            try:
+                detail_rows, distinct_keys = connection.execute(
+                    "SELECT count(*), count(DISTINCT unique_key) "
+                    "FROM read_parquet(?)",
+                    [pattern],
+                ).fetchone()
+            finally:
+                connection.close()
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"could not scan detail partitions: {exc}")
+        else:
+            duplicate_keys = int(detail_rows) - int(distinct_keys)
+            if duplicate_keys:
+                problems.append(
+                    f"{duplicate_keys} duplicate unique_key row(s) "
+                    "across detail partitions"
+                )
+            if not partition_errors and detail_rows != partition_rows:
+                problems.append(
+                    f"partition scan found {detail_rows} rows but reads "
+                    f"found {partition_rows}"
+                )
+
+    snapshot_rows = 0
+    overlap_keys = 0
+    if not paths.open_snapshot.exists():
+        problems.append("open snapshot is missing")
+    else:
+        try:
+            snapshot = read_snapshot(paths, detail_start, history_start)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"open snapshot: {exc}")
+        else:
+            snapshot_rows = 0 if snapshot is None else len(snapshot)
+            if partition_paths and snapshot_rows:
+                try:
+                    connection = duckdb.connect()
+                    try:
+                        overlap_keys = int(
+                            connection.execute(
+                                "SELECT count(*) FROM ("
+                                "SELECT unique_key FROM read_parquet(?) "
+                                "INTERSECT "
+                                "SELECT unique_key FROM read_parquet(?))",
+                                [pattern, str(paths.open_snapshot)],
+                            ).fetchone()[0]
+                        )
+                    finally:
+                        connection.close()
+                except Exception as exc:  # noqa: BLE001
+                    problems.append(
+                        f"could not check detail/snapshot overlap: {exc}"
+                    )
+                else:
+                    if overlap_keys:
+                        problems.append(
+                            f"{overlap_keys} unique_key value(s) appear in "
+                            "both detail and the open snapshot"
+                        )
+
+    quarantine_rows = 0
+    if paths.quarantine.exists():
+        try:
+            quarantine = _read_quarantine(paths)
+        except Exception as exc:  # noqa: BLE001
+            problems.append(f"quarantine: {exc}")
+        else:
+            quarantine_rows = 0 if quarantine is None else len(quarantine)
+
+    for directory in (paths.requests_dir, paths.root / "curated"):
+        if not directory.exists():
+            continue
+        leftovers = list(directory.glob("*.tmp")) + list(
+            directory.glob(".*.tmp")
+        )
+        if leftovers:
+            problems.append(
+                "temporary write file(s) remain: "
+                + ", ".join(sorted(path.name for path in leftovers))
+            )
+
+    return StoreValidation(
+        partitions=tuple(path.stem for path in partition_paths),
+        partition_rows=partition_rows,
+        detail_rows=int(detail_rows),
+        duplicate_keys=duplicate_keys,
+        snapshot_rows=snapshot_rows,
+        overlap_keys=overlap_keys,
+        quarantine_rows=quarantine_rows,
+        problems=tuple(problems),
+    )
+
+
+@dataclass(frozen=True)
+class PruneResult:
+    """Raw increment directories removed or deliberately retained."""
+
+    pruned: tuple[Path, ...]
+    retained: tuple[Path, ...]
+    errors: tuple[str, ...]
+
+
+def prune_raw_increments(
+    paths: DataPaths,
+    *,
+    retention_days: int,
+    current_run_id: str | None = None,
+    now: datetime | None = None,
+) -> PruneResult:
+    """Delete marked raw increment batches older than the retention window.
+
+    Only directories with a ``_SUCCESS`` marker are eligible, the current run
+    is always retained, and an unmarked (failed or interrupted) batch is never
+    deleted. A per-directory failure is reported, not raised.
+    """
+
+    if retention_days < 0:
+        raise ValueError("retention_days must not be negative")
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        raise ValueError("now must be timezone-aware")
+    base = paths.raw_increments
+    if not base.exists():
+        return PruneResult((), (), ())
+
+    cutoff = moment - timedelta(days=retention_days)
+    pruned: list[Path] = []
+    retained: list[Path] = []
+    errors: list[str] = []
+    for directory in sorted(path for path in base.iterdir() if path.is_dir()):
+        if current_run_id is not None and directory.name == current_run_id:
+            retained.append(directory)
+            continue
+        marker = directory / "_SUCCESS"
+        if not marker.is_file():
+            retained.append(directory)
+            continue
+        try:
+            marker_time = datetime.fromtimestamp(
+                marker.stat().st_mtime, tz=timezone.utc
+            )
+        except OSError as exc:
+            errors.append(f"could not inspect {directory.name}: {exc}")
+            retained.append(directory)
+            continue
+        if marker_time >= cutoff:
+            retained.append(directory)
+            continue
+        try:
+            shutil.rmtree(directory)
+        except OSError as exc:
+            errors.append(f"could not prune {directory.name}: {exc}")
+            retained.append(directory)
+        else:
+            pruned.append(directory)
+
+    return PruneResult(tuple(pruned), tuple(retained), tuple(errors))

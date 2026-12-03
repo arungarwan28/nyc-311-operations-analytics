@@ -415,3 +415,55 @@ def test_checkpoint_load_rejects_complete_without_watermark() -> None:
 
     with pytest.raises(CheckpointError, match="incremental watermark"):
         Checkpoint.from_dict(payload)
+
+
+def test_complete_checkpoint_accepts_an_advanced_watermark() -> None:
+    checkpoint = new_checkpoint()
+    checkpoint.mark_month_complete(date(2024, 12, 1), updated_at=LATER)
+    checkpoint.mark_snapshot_complete(updated_at=LATER)
+    checkpoint.mark_catchup(NOW, LATER, updated_at=LATER)
+    checkpoint.mark_incremental(LATER, "run-9", updated_at=LATER)
+    checkpoint.mark_backfill_complete(updated_at=LATER)
+
+    advanced = LATER + timedelta(hours=1)
+    checkpoint.mark_incremental(advanced, "run-10", updated_at=advanced)
+    checkpoint.validate()
+
+    assert checkpoint.incremental_watermark == advanced
+    assert checkpoint.last_successful_run_id == "run-10"
+
+
+def test_complete_checkpoint_rejects_a_watermark_before_catchup_end() -> None:
+    checkpoint = new_checkpoint()
+    checkpoint.mark_month_complete(date(2024, 12, 1), updated_at=LATER)
+    checkpoint.mark_snapshot_complete(updated_at=LATER)
+    checkpoint.mark_catchup(NOW, LATER, updated_at=LATER)
+    checkpoint.mark_incremental(LATER, "run-9", updated_at=LATER)
+    checkpoint.mark_backfill_complete(updated_at=LATER)
+    checkpoint.incremental_watermark = NOW
+
+    with pytest.raises(CheckpointError, match="before catchup_end"):
+        checkpoint.validate()
+
+
+def test_mark_incremental_rejects_a_backward_watermark() -> None:
+    checkpoint = new_checkpoint()
+    checkpoint.mark_catchup(NOW, LATER, updated_at=LATER)
+    checkpoint.mark_incremental(LATER, "run-9", updated_at=LATER)
+
+    with pytest.raises(CheckpointError, match="backward"):
+        checkpoint.mark_incremental(
+            LATER - timedelta(minutes=1),
+            "run-10",
+            updated_at=LATER,
+        )
+
+
+def test_mark_incremental_allows_an_equal_watermark() -> None:
+    checkpoint = new_checkpoint()
+    checkpoint.mark_catchup(NOW, LATER, updated_at=LATER)
+    checkpoint.mark_incremental(LATER, "run-9", updated_at=LATER)
+
+    checkpoint.mark_incremental(LATER, "run-10", updated_at=LATER)
+
+    assert checkpoint.last_successful_run_id == "run-10"

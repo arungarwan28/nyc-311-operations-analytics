@@ -16,6 +16,7 @@ DEFAULT_MAX_RETRIES = 5
 DEFAULT_PAGE_SIZE = 50_000
 DEFAULT_OVERLAP_MINUTES = 15
 DEFAULT_CATCHUP_MEMORY_LIMIT_MB = 1024
+DEFAULT_RAW_RETENTION_DAYS = 60
 
 MAX_SOCRATA_PAGE_SIZE = 50_000
 
@@ -35,6 +36,7 @@ class Settings:
     page_size: int = DEFAULT_PAGE_SIZE
     overlap_minutes: int = DEFAULT_OVERLAP_MINUTES
     catchup_memory_limit_mb: int = DEFAULT_CATCHUP_MEMORY_LIMIT_MB
+    raw_retention_days: int = DEFAULT_RAW_RETENTION_DAYS
 
     def __post_init__(self) -> None:
         if not 1 <= self.page_size <= MAX_SOCRATA_PAGE_SIZE:
@@ -51,6 +53,8 @@ class Settings:
             raise ValueError("overlap_minutes must not be negative")
         if self.catchup_memory_limit_mb < 1:
             raise ValueError("catchup_memory_limit_mb must be positive")
+        if self.raw_retention_days < 0:
+            raise ValueError("raw_retention_days must not be negative")
 
     @property
     def metadata_url(self) -> str:
@@ -94,6 +98,12 @@ class Settings:
                 os.getenv(
                     "NYC311_CATCHUP_MEMORY_LIMIT_MB",
                     str(DEFAULT_CATCHUP_MEMORY_LIMIT_MB),
+                )
+            ),
+            raw_retention_days=int(
+                os.getenv(
+                    "NYC311_RAW_RETENTION_DAYS",
+                    str(DEFAULT_RAW_RETENTION_DAYS),
                 )
             ),
         )

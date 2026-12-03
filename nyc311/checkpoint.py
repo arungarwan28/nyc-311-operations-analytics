@@ -231,9 +231,9 @@ class Checkpoint:
                 )
             if _aware(
                 self.incremental_watermark, "incremental_watermark"
-            ) != _aware(self.catchup_end, "catchup_end"):
+            ) < _aware(self.catchup_end, "catchup_end"):
                 raise CheckpointError(
-                    "incremental watermark must equal catchup_end"
+                    "incremental watermark must not be before catchup_end"
                 )
 
     def to_dict(self) -> dict[str, Any]:
@@ -416,9 +416,14 @@ class Checkpoint:
     ) -> None:
         if not isinstance(run_id, str) or not run_id:
             raise CheckpointError("run_id must be a non-empty string")
-        self.incremental_watermark = _aware(
-            watermark, "incremental_watermark"
-        )
+        new_watermark = _aware(watermark, "incremental_watermark")
+        if self.incremental_watermark is not None and new_watermark < _aware(
+            self.incremental_watermark, "incremental_watermark"
+        ):
+            raise CheckpointError(
+                "incremental watermark must not move backward"
+            )
+        self.incremental_watermark = new_watermark
         self.last_successful_run_id = run_id
         self._touch(updated_at)
         self.validate()
@@ -609,3 +614,61 @@ class RunHistory:
             if record.run_id in seen:
                 raise CheckpointError(f"Duplicate run_id {record.run_id!r}")
             seen.add(record.run_id)
+
+
+def recover_pending_run(
+    history: RunHistory,
+    history_path: Path,
+    pending_path: Path,
+) -> None:
+    """Merge a successfully finished run that failed to reach history."""
+
+    if not pending_path.exists():
+        return
+    try:
+        payload = json.loads(pending_path.read_text(encoding="utf-8"))
+        record = RunRecord.from_dict(payload)
+        if record.status != "succeeded":
+            raise CheckpointError("pending run is not successful")
+    except (OSError, json.JSONDecodeError, CheckpointError) as exc:
+        raise CheckpointError(f"Could not recover pending run: {exc}") from exc
+
+    for index, existing in enumerate(history.records):
+        if existing.run_id == record.run_id:
+            history.records[index] = record
+            break
+    else:
+        history.append(record)
+    history.save(history_path)
+    pending_path.unlink(missing_ok=True)
+
+
+def write_pending_run(pending_path: Path, record: RunRecord) -> None:
+    """Persist a successful record before the bounded history save."""
+
+    pending_path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = pending_path.with_name(f".{pending_path.name}.tmp")
+    try:
+        temp_path.write_text(
+            json.dumps(record.to_dict(), indent=2) + "\n",
+            encoding="utf-8",
+        )
+        temp_path.replace(pending_path)
+    finally:
+        temp_path.unlink(missing_ok=True)
+
+
+def save_history_with_pending(
+    history: RunHistory,
+    history_path: Path,
+    pending_path: Path,
+    record: RunRecord,
+) -> None:
+    """Save history with a recoverable pending marker for a finished run."""
+
+    write_pending_run(pending_path, record)
+    try:
+        history.save(history_path)
+    except Exception:
+        history.save(history_path)
+    pending_path.unlink(missing_ok=True)

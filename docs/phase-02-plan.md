@@ -1,6 +1,6 @@
 # Phase 2 — Backfill, Analytical Store, and Incremental UPSERT
 
-**Status: approved; first three implementation slices complete, plus the Slice 4a single-month executor, the Slice 4b multi-month loop/resume/run history/backfill CLI, the pre-window open snapshot pipeline, and the approved post-backfill catch-up slice. Month math, the shared live-contract helper, the DuckDB store, the checkpoint/run-history module, the no-write backfill planner, the created-window CSV transport, the multi-month executor, the snapshot builder, and catch-up are implemented and tested. Incremental update, marts, retention, status, and full Phase 2 completion are not implemented. No Phase 2 backfill, snapshot, or catch-up has run live.**
+**Status: approved; all implementation slices complete, including the single-month executor, the multi-month loop/resume/run history/backfill CLI, the pre-window open snapshot, catch-up, the incremental `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation. 288 deterministic tests pass. No Phase 2 backfill, snapshot, catch-up, or update has run live, so Phase 2 is code-complete but not acceptance-complete.**
 
 Phase 1 is approved. Phase 2 builds the local analytical store on top of the proven ingestion contract. It does not deploy, schedule, or publish anything; those remain later phases controlled by you.
 
@@ -238,7 +238,7 @@ python -m nyc311.cli status
 Optional flags:
 
 - `backfill --months N` for a smaller smoke run; default 24. Use a temporary data directory and `--skip-open-snapshot` for a reduced-month smoke run because the detail-start anchor is stored in the checkpoint and the full backlog is not small.
-- A full `backfill` builds the 59 pre-window snapshot months by default; `backfill --skip-open-snapshot` marks the snapshot incomplete for a reduced smoke run. The planned `update` will refuse until a complete backfill has built it.
+- A full `backfill` builds the 59 pre-window snapshot months by default; `backfill --skip-open-snapshot` marks the snapshot incomplete for a reduced smoke run. `update` refuses until a complete backfill has built it.
 - `backfill --as-of YYYY-MM-DD` for deterministic month planning.
 - `backfill --page-size N` with a hard maximum of 50,000; default 50,000 for the CSV backfill path. JSON increments stay on their existing smaller pages.
 - `update --dry-run` to show the window and routing counts without writing.
@@ -267,7 +267,7 @@ Exit codes follow Phase 1: 0 success, 1 pipeline/data failure, 2 invalid argumen
 | `tests/test_backfill.py` | Daily counts, monthly CSV fetch, resume, count failures, snapshot, catch-up |
 | `tests/test_incremental.py` | Routing, snapshot closures, watermark, no-op runs |
 | `tests/test_marts.py` | Monthly-volume mart and exclusions |
-| `tests/test_cli_phase2.py` | New command parsing, dry runs, exit codes |
+| `tests/test_cli.py` | New command parsing, dry runs, exit codes |
 | `docs/phase-02.md` | Implementation report after coding |
 | `README.md` | Updated Phase 2 commands and data layout |
 
@@ -365,4 +365,4 @@ The approved catch-up slice is in [phase-02-catch-up-slice.md](phase-02-catch-up
 
 ## Daily incremental slice
 
-The next slice is planned in [phase-02-incremental-slice.md](phase-02-incremental-slice.md). It is proposed, not implemented, and stops before any live update. It reuses the fixed-window fetch and store apply path and includes the checkpoint-watermark correction required before the first successful update can be recorded.
+The incremental slice is implemented in [phase-02-incremental-slice.md](phase-02-incremental-slice.md); see [phase-02.md](phase-02.md) for the implementation report. It reuses the fixed-window fetch and store apply path and includes the checkpoint-watermark correction required before a successful update can be recorded.

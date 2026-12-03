@@ -10,8 +10,12 @@ from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Sequence
 
+import pyarrow as pa
+import pyarrow.parquet as pq
+
 from .backfill import (
     DEFAULT_BACKFILL_MONTHS,
+    HISTORY_START,
     plan_backfill,
     validate_full_backfill_shape,
 )
@@ -20,14 +24,22 @@ from .backfill_run import (
     execute_backfill,
     initialize_checkpoint,
 )
+from .checkpoint import Checkpoint, RunHistory, RunRecord
 from .config import MAX_SOCRATA_PAGE_SIZE, Settings
 from .contract import verify_contract
-from .errors import NYC311Error, SchemaError
+from .errors import IngestError, NYC311Error, SchemaError
+from .incremental import (
+    require_update_ready,
+    resolve_update_window,
+    run_update,
+)
 from .ingest import fetch_sample, probe_dataset, verify_window
+from .marts import MART_COLUMNS
 from .paths import DataPaths
 from .periods import nyc_today
 from .schema import load_manifest
 from .socrata import SocrataClient
+from .store import validate_store
 
 
 def _configure_logging() -> None:
@@ -62,6 +74,20 @@ def _date(value: str) -> date:
         raise argparse.ArgumentTypeError(
             f"Invalid ISO date: {value!r}"
         ) from exc
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Invalid integer: {value!r}"
+        ) from exc
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(
+            "Value must not be negative"
+        )
+    return parsed
 
 
 def _page_size(value: str) -> int:
@@ -159,11 +185,98 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip the pre-window snapshot for a reduced smoke run.",
     )
 
+    update = subparsers.add_parser(
+        "update",
+        help="Apply one fixed incremental update and rebuild the smoke mart.",
+    )
+    update.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Print the resolved window without writing anything.",
+    )
+    update.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Data directory (default: NYC311_DATA_DIR or data).",
+    )
+    update.add_argument(
+        "--page-size",
+        type=_page_size,
+        default=5_000,
+        help="JSON rows per request for the update (default: 5000).",
+    )
+    update.add_argument(
+        "--raw-retention-days",
+        type=_non_negative_int,
+        default=None,
+        help="Days to keep successful raw batches (default: 60).",
+    )
+
+    status = subparsers.add_parser(
+        "status",
+        help="Print checkpoint, store, mart, and run-history state without writing.",
+    )
+    status.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Data directory (default: NYC311_DATA_DIR or data).",
+    )
+
     subparsers.add_parser(
         "show-config",
         help="Show resolved non-secret configuration.",
     )
     return parser
+
+
+def _run_summary(record: RunRecord | None) -> dict | None:
+    if record is None:
+        return None
+    return {
+        "run_id": record.run_id,
+        "command": record.command,
+        "status": record.status,
+        "finished_at": (
+            record.finished_at.isoformat()
+            if record.finished_at is not None
+            else None
+        ),
+    }
+
+
+def _mart_schema_problem(schema: pa.Schema) -> str | None:
+    if not set(MART_COLUMNS) <= set(schema.names):
+        return "monthly-volume mart is missing required columns"
+    types = {name: schema.field(name).type for name in MART_COLUMNS}
+    strings = ("agency", "complaint_type", "borough")
+    integers = ("requests", "open_requests", "closed_requests")
+    if not (
+        pa.types.is_timestamp(types["created_month"])
+        and all(
+            pa.types.is_string(types[name])
+            or pa.types.is_large_string(types[name])
+            for name in strings
+        )
+        and all(pa.types.is_integer(types[name]) for name in integers)
+        and pa.types.is_floating(types["open_share"])
+        and pa.types.is_timestamp(types["_built_at"])
+    ):
+        return "monthly-volume mart has invalid column types"
+    return None
+
+
+def _try_parquet_rows(path: Path) -> int | None:
+    try:
+        return int(pq.ParquetFile(path).metadata.num_rows)
+    except Exception:  # noqa: BLE001 - status reports, it does not fail
+        return None
+
+
+def _parquet_rows(path: Path) -> int:
+    rows = _try_parquet_rows(path)
+    return 0 if rows is None else rows
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -340,6 +453,276 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             return 0
 
+        if args.command == "update":
+            paths = DataPaths(args.data_dir or settings.data_dir)
+            checkpoint = Checkpoint.load(
+                paths.state_dir / "checkpoint.json"
+            )
+            if checkpoint is None:
+                raise IngestError(
+                    "No checkpoint found under "
+                    f"{paths.state_dir}; run a full backfill first"
+                )
+            require_update_ready(checkpoint, paths)
+            manifest = load_manifest()
+            client = SocrataClient(settings)
+            contract = verify_contract(settings, manifest, client)
+            if not contract.schema.ok or not contract.system.ok:
+                raise SchemaError(
+                    "; ".join(
+                        contract.schema.errors + contract.system.errors
+                    )
+                    or "source contract check failed"
+                )
+            checkpoint.require_compatible(
+                dataset_id=settings.dataset_id,
+                schema_hash=contract.schema.schema_hash,
+                detail_start=checkpoint.detail_start,
+            )
+            retention_days = (
+                settings.raw_retention_days
+                if args.raw_retention_days is None
+                else args.raw_retention_days
+            )
+            if args.dry_run:
+                start, end = resolve_update_window(
+                    client,
+                    checkpoint,
+                    overlap_minutes=settings.overlap_minutes,
+                )
+                _print_json(
+                    {
+                        "mode": "dry_run",
+                        "writes": False,
+                        "window_start": start.isoformat(),
+                        "window_end": end.isoformat(),
+                        "watermark": (
+                            checkpoint.incremental_watermark.isoformat()
+                            if checkpoint.incremental_watermark
+                            else None
+                        ),
+                        "raw_retention_days": retention_days,
+                    }
+                )
+                return 0
+
+            result = run_update(
+                client,
+                checkpoint,
+                paths,
+                dataset_id=settings.dataset_id,
+                schema_hash=contract.schema.schema_hash,
+                select_fields=manifest["selected_fields"],
+                overlap_minutes=settings.overlap_minutes,
+                page_size=args.page_size,
+                memory_limit_mb=settings.catchup_memory_limit_mb,
+                raw_retention_days=retention_days,
+            )
+            _print_json(
+                {
+                    "mode": "live",
+                    "run_id": result.run_id,
+                    "window_start": result.window_start.isoformat(),
+                    "window_end": result.window_end.isoformat(),
+                    "watermark": result.watermark.isoformat(),
+                    "expected_rows": result.expected_rows,
+                    "fetched_rows": result.fetched_rows,
+                    "unique_ids": result.unique_ids,
+                    "duplicates_removed": result.duplicates_removed,
+                    "partitions": [
+                        str(item.path) for item in result.partitions
+                    ],
+                    "snapshot_after": result.snapshot_after,
+                    "quarantined": result.quarantined,
+                    "raw_path": (
+                        str(result.raw_path)
+                        if result.raw_path is not None
+                        else None
+                    ),
+                    "mart_path": str(result.mart.path),
+                    "mart_rows": result.mart.rows,
+                    "store_ok": result.store.ok,
+                    "warnings": list(result.warnings),
+                    "checkpoint_path": str(
+                        paths.state_dir / "checkpoint.json"
+                    ),
+                    "runs_path": str(paths.state_dir / "runs.json"),
+                }
+            )
+            return 0
+
+        if args.command == "status":
+            paths = DataPaths(args.data_dir or settings.data_dir)
+            checkpoint = Checkpoint.load(
+                paths.state_dir / "checkpoint.json"
+            )
+            history = RunHistory.load(paths.state_dir / "runs.json")
+            partitions = sorted(paths.requests_dir.glob("*.parquet"))
+            partition_rows = sum(
+                _parquet_rows(path) for path in partitions
+            )
+            snapshot_rows = (
+                _parquet_rows(paths.open_snapshot)
+                if paths.open_snapshot.exists()
+                else 0
+            )
+            quarantine_rows = (
+                _parquet_rows(paths.quarantine)
+                if paths.quarantine.exists()
+                else 0
+            )
+            mart_path = paths.mart_dir / "monthly_volume.parquet"
+            mart_rows = _try_parquet_rows(mart_path)
+            mart_columns: list[str] = []
+            mart_problem: str | None = None
+            if not mart_path.is_file():
+                mart_problem = "monthly-volume mart is missing"
+            elif mart_rows is None:
+                mart_problem = "monthly-volume mart is not readable"
+            else:
+                try:
+                    mart_schema = pq.ParquetFile(mart_path).schema_arrow
+                    mart_columns = list(mart_schema.names)
+                except Exception:  # noqa: BLE001
+                    mart_problem = "monthly-volume mart is not readable"
+                else:
+                    if mart_rows == 0:
+                        mart_problem = "monthly-volume mart is empty"
+                    else:
+                        mart_problem = _mart_schema_problem(mart_schema)
+            mart = {
+                "path": str(mart_path),
+                "found": mart_path.is_file(),
+                "readable": mart_rows is not None,
+                "rows": 0 if mart_rows is None else mart_rows,
+                "columns": mart_columns,
+                "valid": mart_problem is None and bool(mart_rows),
+                "problem": mart_problem,
+                "modified_at": (
+                    datetime.fromtimestamp(
+                        mart_path.stat().st_mtime, tz=timezone.utc
+                    ).isoformat()
+                    if mart_path.is_file()
+                    else None
+                ),
+            }
+            validation = {
+                "ok": False,
+                "problems": ["checkpoint is missing"],
+                "duplicate_keys": 0,
+                "overlap_keys": 0,
+            }
+            if checkpoint is not None:
+                try:
+                    checked = validate_store(
+                        paths,
+                        checkpoint.detail_start,
+                        HISTORY_START,
+                    )
+                except Exception as exc:  # noqa: BLE001
+                    validation = {
+                        "ok": False,
+                        "problems": [str(exc)],
+                        "duplicate_keys": 0,
+                        "overlap_keys": 0,
+                    }
+                else:
+                    validation = {
+                        "ok": checked.ok,
+                        "problems": list(checked.problems),
+                        "duplicate_keys": checked.duplicate_keys,
+                        "overlap_keys": checked.overlap_keys,
+                    }
+            if (
+                mart_problem is None
+                and checkpoint is not None
+                and validation["ok"]
+            ):
+                try:
+                    mart_requests = int(
+                        pq.read_table(mart_path, columns=["requests"])
+                        .column("requests")
+                        .to_pandas()
+                        .sum()
+                    )
+                except Exception:  # noqa: BLE001
+                    mart_problem = "monthly-volume mart is not readable"
+                else:
+                    if mart_requests != partition_rows:
+                        mart_problem = (
+                            "monthly-volume mart does not match current detail"
+                        )
+                mart["valid"] = mart_problem is None
+                mart["problem"] = mart_problem
+            records = history.records
+            last_success = next(
+                (
+                    record
+                    for record in reversed(records)
+                    if record.status == "succeeded"
+                ),
+                None,
+            )
+            last_failed = next(
+                (
+                    record
+                    for record in reversed(records)
+                    if record.status == "failed"
+                ),
+                None,
+            )
+            _print_json(
+                {
+                    "data_dir": str(paths.root),
+                    "checkpoint_path": str(
+                        paths.state_dir / "checkpoint.json"
+                    ),
+                    "checkpoint_found": checkpoint is not None,
+                    "backfill_status": (
+                        checkpoint.backfill_status
+                        if checkpoint is not None
+                        else None
+                    ),
+                    "snapshot_status": (
+                        checkpoint.snapshot_status
+                        if checkpoint is not None
+                        else None
+                    ),
+                    "detail_start": (
+                        checkpoint.detail_start.isoformat()
+                        if checkpoint is not None
+                        else None
+                    ),
+                    "watermark": (
+                        checkpoint.incremental_watermark.isoformat()
+                        if checkpoint is not None
+                        and checkpoint.incremental_watermark is not None
+                        else None
+                    ),
+                    "completed_months": (
+                        list(checkpoint.completed_months)
+                        if checkpoint is not None
+                        else []
+                    ),
+                    "partition_count": len(partitions),
+                    "partition_rows": partition_rows,
+                    "snapshot_rows": snapshot_rows,
+                    "quarantine_rows": quarantine_rows,
+                    "mart": mart,
+                    "last_run": _run_summary(
+                        records[-1] if records else None
+                    ),
+                    "last_successful_run": _run_summary(last_success),
+                    "last_failed_run": _run_summary(last_failed),
+                    "validation": validation,
+                }
+            )
+            complete = (
+                checkpoint is not None
+                and checkpoint.backfill_status == "complete"
+            )
+            return 0 if complete and validation["ok"] and mart["valid"] else 1
+
         if args.command == "show-config":
             _print_json(
                 {
@@ -350,6 +733,11 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "page_size": settings.page_size,
                     "timeout_seconds": settings.timeout_seconds,
                     "max_retries": settings.max_retries,
+                    "overlap_minutes": settings.overlap_minutes,
+                    "catchup_memory_limit_mb": (
+                        settings.catchup_memory_limit_mb
+                    ),
+                    "raw_retention_days": settings.raw_retention_days,
                     "app_token_configured": bool(settings.app_token),
                 }
             )

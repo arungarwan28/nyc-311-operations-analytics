@@ -1,15 +1,21 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from nyc311 import cli
-from nyc311.backfill_run import BackfillResult
+from nyc311.backfill_run import BackfillResult, initialize_checkpoint
+from nyc311.checkpoint import Checkpoint
 from nyc311.errors import IngestError
+from nyc311.marts import build_monthly_volume
+from nyc311.paths import DataPaths
+from nyc311.store import replace_snapshot, upsert_partition
+from nyc311.validate import clean_page, normalize_rows
 
 
 class EmptyClient:
@@ -426,3 +432,301 @@ def test_show_config_reports_planned_data_dir(
     payload = json.loads(capsys.readouterr().out)
     assert exit_code == 0
     assert payload["data_dir"] == str(tmp_path / "custom-data")
+
+
+CLI_NOW = datetime(2026, 12, 3, 12, tzinfo=timezone.utc)
+
+
+def complete_store(tmp_path, manifest: dict, sample_rows: list[dict]) -> DataPaths:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = initialize_checkpoint(
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        detail_start=date(2024, 12, 1),
+        run_started_at=CLI_NOW,
+    )
+    checkpoint.mark_month_complete(date(2024, 12, 1), updated_at=CLI_NOW)
+    checkpoint.mark_snapshot_complete(updated_at=CLI_NOW)
+    checkpoint.mark_catchup(
+        CLI_NOW - timedelta(hours=2),
+        CLI_NOW - timedelta(hours=1),
+        updated_at=CLI_NOW,
+    )
+    checkpoint.mark_incremental(
+        CLI_NOW - timedelta(hours=1),
+        "backfill-run",
+        updated_at=CLI_NOW,
+    )
+    checkpoint.mark_backfill_complete(updated_at=CLI_NOW)
+    checkpoint.save(paths.state_dir / "checkpoint.json")
+
+    snapshot = normalize_rows(
+        [],
+        manifest["selected_fields"],
+        ingested_at=CLI_NOW,
+    )
+    replace_snapshot(paths, snapshot, date(2024, 12, 1), date(2020, 1, 1))
+
+    row = dict(sample_rows[0])
+    row.update(
+        {
+            "unique_key": "cli-1",
+            ":id": "cli-1",
+            ":updated_at": "2026-11-02T00:00:00.000",
+            "created_date": "2026-11-02T10:00:00",
+            "closed_date": "2026-11-03T10:00:00",
+            "resolution_action_updated_date": "2026-11-03T10:00:00",
+        }
+    )
+    detail, detail_result = clean_page(
+        [row],
+        manifest["selected_fields"],
+        ingested_at=CLI_NOW,
+    )
+    assert detail_result.ok, detail_result.errors
+    upsert_partition(paths, date(2026, 11, 1), detail)
+    build_monthly_volume(paths, built_at=CLI_NOW)
+    return paths
+
+
+def test_status_on_empty_store_exits_one_without_writing(
+    tmp_path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    data_dir = tmp_path / "data"
+
+    exit_code = cli.main(["status", "--data-dir", str(data_dir)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["checkpoint_found"] is False
+    assert payload["partition_count"] == 0
+    assert payload["mart"]["found"] is False
+    assert payload["validation"]["ok"] is False
+    assert not data_dir.exists()
+
+
+def test_status_on_complete_store_exits_zero(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["checkpoint_found"] is True
+    assert payload["backfill_status"] == "complete"
+    assert payload["partition_count"] == 1
+    assert payload["partition_rows"] == 1
+    assert payload["mart"]["found"] is True
+    assert payload["mart"]["rows"] == 1
+    assert payload["validation"]["ok"] is True
+    assert not (paths.state_dir / "runs.json").exists()
+
+
+def test_update_without_checkpoint_exits_one(tmp_path) -> None:
+    exit_code = cli.main(["update", "--data-dir", str(tmp_path / "data")])
+
+    assert exit_code == 1
+
+
+def test_update_dry_run_prints_window_without_writing(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    monkeypatch.setattr(cli, "SocrataClient", EmptyClient)
+    monkeypatch.setattr(cli, "load_manifest", lambda: manifest)
+    monkeypatch.setattr(cli, "verify_contract", lambda *args: contract_ok())
+
+    exit_code = cli.main(
+        ["update", "--dry-run", "--data-dir", str(paths.root)]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert payload["mode"] == "dry_run"
+    assert payload["writes"] is False
+    assert payload["window_start"] is not None
+    assert payload["window_end"] is not None
+    assert payload["raw_retention_days"] == 60
+    assert not paths.raw_increments.exists()
+    assert not (paths.state_dir / "runs.json").exists()
+
+
+def test_update_live_forwards_page_size_and_retention(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    seen: dict = {}
+
+    def capture(*args, **kwargs):
+        seen.update(kwargs)
+        return SimpleNamespace(
+            run_id="20261203T120000Z-aaaaaaaa",
+            window_start=CLI_NOW - timedelta(hours=1),
+            window_end=CLI_NOW,
+            watermark=CLI_NOW,
+            expected_rows=0,
+            fetched_rows=0,
+            unique_ids=0,
+            duplicates_removed=0,
+            partitions=(),
+            snapshot_after=0,
+            quarantined=0,
+            raw_path=None,
+            mart=SimpleNamespace(path=paths.mart_dir / "monthly_volume.parquet", rows=1),
+            store=SimpleNamespace(ok=True),
+            warnings=(),
+        )
+
+    monkeypatch.setattr(cli, "SocrataClient", EmptyClient)
+    monkeypatch.setattr(cli, "load_manifest", lambda: manifest)
+    monkeypatch.setattr(cli, "verify_contract", lambda *args: contract_ok())
+    monkeypatch.setattr(cli, "run_update", capture)
+
+    exit_code = cli.main(
+        [
+            "update",
+            "--page-size",
+            "1234",
+            "--raw-retention-days",
+            "7",
+            "--data-dir",
+            str(paths.root),
+        ]
+    )
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 0
+    assert seen["page_size"] == 1234
+    assert seen["raw_retention_days"] == 7
+    assert seen["overlap_minutes"] == 15
+    assert payload["mode"] == "live"
+    assert payload["mart_rows"] == 1
+
+
+def test_update_parser_rejects_negative_retention() -> None:
+    parser = cli.build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args(["update", "--raw-retention-days", "-1"])
+
+
+def test_status_rejects_an_unreadable_mart(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    (paths.mart_dir / "monthly_volume.parquet").write_bytes(b"not parquet")
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["mart"]["readable"] is False
+    assert payload["mart"]["valid"] is False
+    assert payload["mart"]["problem"] == "monthly-volume mart is not readable"
+
+
+def test_status_rejects_an_empty_mart(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    pd.DataFrame(
+        {
+            "created_month": pd.Series([], dtype="datetime64[ns]"),
+            "requests": pd.Series([], dtype="int64"),
+        }
+    ).to_parquet(paths.mart_dir / "monthly_volume.parquet", index=False)
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["mart"]["readable"] is True
+    assert payload["mart"]["rows"] == 0
+    assert payload["mart"]["valid"] is False
+    assert payload["mart"]["problem"] == "monthly-volume mart is empty"
+
+
+def test_status_rejects_a_mart_missing_schema_columns(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    mart = paths.mart_dir / "monthly_volume.parquet"
+    pd.read_parquet(mart)[["created_month", "requests"]].to_parquet(
+        mart, index=False
+    )
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["mart"]["valid"] is False
+    assert payload["mart"]["problem"] == (
+        "monthly-volume mart is missing required columns"
+    )
+
+
+def test_status_rejects_a_mart_that_does_not_match_detail(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    mart = paths.mart_dir / "monthly_volume.parquet"
+    frame = pd.read_parquet(mart)
+    frame["requests"] = frame["requests"] + 5
+    frame.to_parquet(mart, index=False)
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["mart"]["valid"] is False
+    assert payload["mart"]["problem"] == (
+        "monthly-volume mart does not match current detail"
+    )
+
+
+def test_status_rejects_wrong_mart_column_types(
+    tmp_path,
+    manifest: dict,
+    sample_rows: list[dict],
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths = complete_store(tmp_path, manifest, sample_rows)
+    mart = paths.mart_dir / "monthly_volume.parquet"
+    frame = pd.read_parquet(mart)
+    frame["requests"] = frame["requests"].astype(str)
+    frame.to_parquet(mart, index=False)
+
+    exit_code = cli.main(["status", "--data-dir", str(paths.root)])
+
+    payload = json.loads(capsys.readouterr().out)
+    assert exit_code == 1
+    assert payload["mart"]["valid"] is False
+    assert payload["mart"]["problem"] == (
+        "monthly-volume mart has invalid column types"
+    )

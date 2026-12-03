@@ -1,20 +1,35 @@
+from dataclasses import replace
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 import pytest
 
 from nyc311.backfill_run import initialize_checkpoint
-from nyc311.checkpoint import Checkpoint
+from nyc311.checkpoint import (
+    Checkpoint,
+    CheckpointError,
+    RunHistory,
+    RunRecord,
+    write_pending_run,
+)
 from nyc311.errors import IngestError, ValidationError
 from nyc311.incremental import (
     CatchupRunError,
     ChangeFetchError,
     fetch_changes,
+    require_update_ready,
+    resolve_update_window,
     run_catchup,
+    run_update,
 )
 from nyc311.paths import DataPaths
-from nyc311.store import read_partition, replace_snapshot
+from nyc311.store import (
+    read_partition,
+    replace_snapshot,
+    upsert_partition,
+)
 from nyc311.validate import clean_page, normalize_rows
 
 NOW = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
@@ -552,3 +567,656 @@ def test_run_catchup_rejects_non_advancing_source_time(
         )
 
     assert raised.value.result.expected_rows == 0
+
+
+def test_run_catchup_rejects_backward_source_time(
+    tmp_path: Path, manifest: dict
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = make_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    client = FetchClient(
+        counts=[],
+        pages_by_attempt=[],
+        end=BACKFILL_START - timedelta(minutes=16),
+    )
+
+    with pytest.raises(CatchupRunError, match="not after") as raised:
+        run_catchup(
+            client,
+            checkpoint,
+            paths,
+            history_start=date(2024, 10, 1),
+            select_fields=manifest["selected_fields"],
+            now=NOW,
+        )
+
+    start = BACKFILL_START - timedelta(minutes=15)
+    assert raised.value.result.window_start == start
+    assert raised.value.result.window_end == start
+
+
+UPDATE_END = CATCHUP_END + timedelta(hours=1)
+UPDATE_NOW = CATCHUP_END + timedelta(hours=2)
+
+
+def complete_checkpoint(paths: DataPaths) -> Checkpoint:
+    checkpoint = initialize_checkpoint(
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        detail_start=date(2024, 12, 1),
+        run_started_at=BACKFILL_START,
+    )
+    checkpoint.mark_month_complete(date(2024, 12, 1), updated_at=NOW)
+    checkpoint.mark_snapshot_complete(updated_at=NOW)
+    checkpoint.mark_catchup(BACKFILL_START, CATCHUP_END, updated_at=NOW)
+    checkpoint.mark_incremental(CATCHUP_END, "backfill-run", updated_at=NOW)
+    checkpoint.mark_backfill_complete(updated_at=NOW)
+    checkpoint.save(paths.state_dir / "checkpoint.json")
+    return checkpoint
+
+
+def seed_detail(paths: DataPaths, manifest: dict) -> None:
+    frame, result = clean_page(
+        [make_row("seed", created="2025-01-02T10:00:00")],
+        manifest["selected_fields"],
+        ingested_at=NOW,
+    )
+    assert result.ok, result.errors
+    upsert_partition(paths, date(2025, 1, 1), frame)
+
+
+def update_client(rows: list[dict]) -> FetchClient:
+    return FetchClient(
+        counts=[len(rows)],
+        pages_by_attempt=[[rows]],
+        end=UPDATE_END,
+    )
+
+
+def test_run_update_applies_window_builds_mart_and_advances_watermark(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    result = run_update(
+        client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        now=UPDATE_NOW,
+    )
+
+    assert result.watermark == UPDATE_END
+    assert checkpoint.incremental_watermark == UPDATE_END
+    assert result.routing_complete
+    assert result.partitions[0].path == paths.request_partition(
+        date(2026, 12, 1)
+    )
+    assert read_partition(
+        paths.request_partition(date(2026, 12, 1)), date(2026, 12, 1)
+    ) is not None
+    assert result.raw_path is not None
+    assert result.raw_path.is_file()
+    assert (result.raw_path.parent / "_SUCCESS").is_file()
+    assert result.mart.rows == 2
+    assert result.mart.path.is_file()
+    assert result.store.ok, result.store.problems
+
+    stored = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert stored is not None
+    assert stored.incremental_watermark == UPDATE_END
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    assert history.records[-1].status == "succeeded"
+    assert history.records[-1].command == "update"
+    assert history.records[-1].counts["routing_complete"] == 1
+    assert str(result.raw_path) in history.records[-1].outputs
+
+
+def test_run_update_twice_is_semantically_idempotent(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    first_client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+    run_update(
+        first_client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        now=UPDATE_NOW,
+    )
+    partition = paths.request_partition(date(2026, 12, 1))
+    before = len(pd.read_parquet(partition))
+
+    second_client = FetchClient(
+        counts=[0],
+        pages_by_attempt=[[]],
+        end=UPDATE_END,
+    )
+    second = run_update(
+        second_client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        now=UPDATE_NOW + timedelta(hours=1),
+    )
+
+    assert second.expected_rows == 0
+    assert second.raw_path is None
+    assert second.watermark == UPDATE_END
+    assert len(pd.read_parquet(partition)) == before
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    assert [record.status for record in history.records] == [
+        "succeeded",
+        "succeeded",
+    ]
+
+
+def test_run_update_rejects_a_source_time_before_the_watermark(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = FetchClient(
+        counts=[],
+        pages_by_attempt=[],
+        end=CATCHUP_END - timedelta(seconds=1),
+    )
+
+    with pytest.raises(IngestError, match="before the checkpoint watermark"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    assert not (paths.state_dir / "runs.json").exists()
+    assert client.fetch_calls == 0
+
+
+def test_run_update_records_a_failed_fetch_without_advancing(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    row = make_row(
+        "partial",
+        created="2026-12-01T10:00:00",
+        updated=UPDATE_END.isoformat(),
+    )
+    client = FetchClient(
+        counts=[2, 2],
+        pages_by_attempt=[[[row]], [[row]]],
+        end=UPDATE_END,
+    )
+
+    with pytest.raises(ChangeFetchError):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    stored = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert stored is not None
+    assert stored.incremental_watermark == CATCHUP_END
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    assert history.records[-1].status == "failed"
+    assert history.records[-1].counts["routing_complete"] == 0
+    assert not paths.raw_increments.exists()
+
+
+def test_run_update_requires_a_completed_backfill(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = make_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+
+    with pytest.raises(IngestError, match="completed backfill"):
+        require_update_ready(checkpoint, paths)
+
+
+def test_resolve_update_window_uses_overlap_and_source_time(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    client = FetchClient(counts=[], pages_by_attempt=[], end=UPDATE_END)
+
+    start, end = resolve_update_window(
+        client,
+        checkpoint,
+        overlap_minutes=15,
+    )
+
+    assert start == CATCHUP_END - timedelta(minutes=15)
+    assert end == UPDATE_END
+
+
+def test_run_update_prunes_only_old_marked_batches(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    old = paths.raw_increments / "20260101T000000Z-aaaaaaaa"
+    old.mkdir(parents=True)
+    (old / "changes.parquet").write_bytes(b"stale")
+    (old / "_SUCCESS").write_text("ok\n", encoding="utf-8")
+    import os
+
+    old_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+    os.utime(old / "_SUCCESS", (old_time, old_time))
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    result = run_update(
+        client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        now=UPDATE_NOW,
+        raw_retention_days=0,
+    )
+
+    assert result.raw_path is not None
+    assert not old.exists()
+    assert result.raw_path.parent.exists()
+
+
+def _failed_record(paths: DataPaths) -> RunRecord:
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    assert history.records[-1].status == "failed"
+    return history.records[-1]
+
+
+def test_run_update_records_raw_write_failure(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    def fail_write(*args, **kwargs):
+        raise OSError("simulated raw write failure")
+
+    monkeypatch.setattr(
+        "nyc311.incremental.atomic_write_parquet",
+        fail_write,
+    )
+
+    with pytest.raises(OSError, match="simulated"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    record = _failed_record(paths)
+    assert record.counts["routing_complete"] == 0
+    assert not paths.request_partition(date(2026, 12, 1)).exists()
+
+
+def test_run_update_records_apply_failure_and_keeps_raw_batch(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    def fail_apply(*args, **kwargs):
+        raise ValidationError("simulated apply failure")
+
+    monkeypatch.setattr("nyc311.incremental.apply_changes", fail_apply)
+
+    with pytest.raises(ValidationError, match="simulated apply"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    record = _failed_record(paths)
+    assert record.counts["routing_complete"] == 0
+    raw_dirs = list(paths.raw_increments.iterdir())
+    assert len(raw_dirs) == 1
+    assert (raw_dirs[0] / "changes.parquet").is_file()
+    assert not (raw_dirs[0] / "_SUCCESS").exists()
+    assert not paths.request_partition(date(2026, 12, 1)).exists()
+
+
+def test_run_update_records_mart_failure_after_apply(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    def fail_mart(*args, **kwargs):
+        raise RuntimeError("simulated mart failure")
+
+    monkeypatch.setattr("nyc311.incremental.build_monthly_volume", fail_mart)
+
+    with pytest.raises(RuntimeError, match="simulated mart"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    record = _failed_record(paths)
+    assert record.counts["routing_complete"] == 1
+    assert record.counts["partition_rows_after"] == 1
+    assert paths.request_partition(date(2026, 12, 1)).is_file()
+    stored = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert stored is not None
+    assert stored.incremental_watermark == CATCHUP_END
+
+
+def test_run_update_records_store_validation_failure(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+    monkeypatch.setattr(
+        "nyc311.incremental.validate_store",
+        lambda *args, **kwargs: SimpleNamespace(
+            ok=False,
+            problems=("simulated overlap",),
+            partition_rows=2,
+        ),
+    )
+
+    with pytest.raises(ValidationError, match="simulated overlap"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert checkpoint.incremental_watermark == CATCHUP_END
+    record = _failed_record(paths)
+    assert record.counts["routing_complete"] == 1
+    stored = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert stored is not None
+    assert stored.incremental_watermark == CATCHUP_END
+
+
+def test_run_update_records_checkpoint_save_failure(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    def fail_save(*args, **kwargs):
+        raise OSError("simulated checkpoint save failure")
+
+    monkeypatch.setattr(checkpoint, "save", fail_save)
+
+    with pytest.raises(OSError, match="simulated checkpoint"):
+        run_update(
+            client,
+            checkpoint,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    record = _failed_record(paths)
+    assert record.counts["routing_complete"] == 1
+    stored = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert stored is not None
+    assert stored.incremental_watermark == CATCHUP_END
+
+
+def test_run_update_recovers_a_pending_success_record(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    pending = RunRecord(
+        run_id="20260101T000000Z-aaaaaaaa",
+        command="update",
+        status="succeeded",
+        started_at=NOW,
+        finished_at=NOW,
+        counts={"rows": 1},
+    )
+    pending_path = paths.state_dir / "pending_run.json"
+    write_pending_run(pending_path, pending)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+
+    run_update(
+        client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        now=UPDATE_NOW,
+    )
+
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    assert [record.run_id for record in history.records][:1] == [
+        "20260101T000000Z-aaaaaaaa"
+    ]
+    assert not pending_path.exists()
+
+
+def test_run_update_with_zero_overlap_at_an_unchanged_watermark_is_a_noop(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = FetchClient(counts=[], pages_by_attempt=[], end=CATCHUP_END)
+
+    result = run_update(
+        client,
+        checkpoint,
+        paths,
+        dataset_id="erm2-nwe9",
+        schema_hash="hash",
+        select_fields=manifest["selected_fields"],
+        overlap_minutes=0,
+        now=UPDATE_NOW,
+    )
+
+    assert result.expected_rows == 0
+    assert result.raw_path is None
+    assert result.watermark == CATCHUP_END
+    assert client.fetch_calls == 0
+    assert client.open_before_calls == []
+
+
+def test_run_update_rejects_a_checkpoint_from_another_identity(
+    tmp_path: Path,
+    manifest: dict,
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = complete_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    seed_detail(paths, manifest)
+    client = update_client(
+        [
+            make_row(
+                "updated",
+                created="2026-12-01T10:00:00",
+                updated=UPDATE_END.isoformat(),
+            )
+        ]
+    )
+    foreign = replace(checkpoint, dataset_id="another-dataset")
+
+    with pytest.raises(CheckpointError, match="another-dataset"):
+        run_update(
+            client,
+            foreign,
+            paths,
+            dataset_id="erm2-nwe9",
+            schema_hash="hash",
+            select_fields=manifest["selected_fields"],
+            now=UPDATE_NOW,
+        )
+
+    assert client.fetch_calls == 0
+    assert foreign.incremental_watermark == CATCHUP_END
+    assert not paths.request_partition(date(2026, 12, 1)).exists()

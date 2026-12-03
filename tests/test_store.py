@@ -825,3 +825,163 @@ def test_apply_changes_prevalidates_snapshot_before_writes(
         )
 
     assert not paths.request_partition(detail_start).exists()
+
+
+
+def test_prune_raw_increments_keeps_unmarked_and_current_batches(
+    tmp_path: Path,
+) -> None:
+    from nyc311.store import prune_raw_increments
+
+    paths = DataPaths(tmp_path / "data")
+    old = paths.raw_increments / "20260101T000000Z-aaaaaaaa"
+    failed = paths.raw_increments / "20260101T000000Z-bbbbbbbb"
+    current = paths.raw_increments / "20260101T000000Z-cccccccc"
+    for directory in (old, failed, current):
+        directory.mkdir(parents=True)
+        (directory / "changes.parquet").write_bytes(b"stale")
+    (old / "_SUCCESS").write_text("ok\n", encoding="utf-8")
+    (current / "_SUCCESS").write_text("ok\n", encoding="utf-8")
+    old_time = datetime(2026, 1, 1, tzinfo=timezone.utc).timestamp()
+    for marker in (old / "_SUCCESS", current / "_SUCCESS"):
+        import os
+
+        os.utime(marker, (old_time, old_time))
+
+    result = prune_raw_increments(
+        paths,
+        retention_days=60,
+        current_run_id=current.name,
+        now=datetime(2026, 12, 3, tzinfo=timezone.utc),
+    )
+
+    assert result.pruned == (old,)
+    assert set(result.retained) == {failed, current}
+    assert result.errors == ()
+    assert not old.exists()
+    assert failed.exists()
+    assert current.exists()
+
+
+def test_prune_raw_increments_rejects_negative_retention(
+    tmp_path: Path,
+) -> None:
+    from nyc311.store import prune_raw_increments
+
+    with pytest.raises(ValueError, match="retention_days"):
+        prune_raw_increments(
+            DataPaths(tmp_path / "data"),
+            retention_days=-1,
+        )
+
+
+def test_validate_store_accepts_disjoint_detail_and_snapshot(
+    tmp_path: Path,
+    manifest: dict,
+    sample_rows: list[dict],
+) -> None:
+    from nyc311.store import validate_store
+
+    paths = DataPaths(tmp_path / "data")
+    detail = frame_from_rows(
+        [sample_rows[0]],
+        manifest,
+        datetime(2026, 11, 22, 12, tzinfo=timezone.utc),
+    )
+    upsert_partition(paths, MONTH, detail)
+    snapshot = frame_from_rows(
+        [pre_window_open_row(sample_rows)],
+        manifest,
+        datetime(2026, 10, 15, 12, tzinfo=timezone.utc),
+    )
+    replace_snapshot(paths, snapshot, MONTH, history_start=date(2020, 1, 1))
+
+    result = validate_store(paths, MONTH, date(2020, 1, 1))
+
+    assert result.ok, result.problems
+    assert result.partition_rows == 1
+    assert result.snapshot_rows == 1
+    assert result.duplicate_keys == 0
+    assert result.overlap_keys == 0
+
+
+def test_validate_store_reports_overlap_and_duplicates(
+    tmp_path: Path,
+    manifest: dict,
+    sample_rows: list[dict],
+) -> None:
+    from nyc311.store import validate_store
+
+    paths = DataPaths(tmp_path / "data")
+    detail = frame_from_rows(
+        [sample_rows[0]],
+        manifest,
+        datetime(2026, 11, 22, 12, tzinfo=timezone.utc),
+    )
+    upsert_partition(paths, MONTH, detail)
+
+    snapshot_row = pre_window_open_row(sample_rows)
+    snapshot_row["unique_key"] = detail.loc[0, "unique_key"]
+    snapshot_row[":id"] = "overlap"
+    snapshot = frame_from_rows(
+        [snapshot_row],
+        manifest,
+        datetime(2026, 10, 15, 12, tzinfo=timezone.utc),
+    )
+    atomic_write_parquet(snapshot, paths.open_snapshot)
+
+    duplicate = detail.copy()
+    older_month = date(2026, 10, 1)
+    duplicate["created_date"] = pd.Timestamp("2026-10-02T10:00:00")
+    upsert_partition(paths, older_month, duplicate)
+
+    paths.request_partition(MONTH).parent.joinpath(".leftover.tmp").write_text(
+        "temp", encoding="utf-8"
+    )
+
+    result = validate_store(paths, MONTH, date(2020, 1, 1))
+
+    assert not result.ok
+    assert result.overlap_keys == 1
+    assert result.duplicate_keys == 1
+    assert any("both detail and the open snapshot" in item for item in result.problems)
+    assert any("duplicate unique_key" in item for item in result.problems)
+    assert any("temporary write file" in item for item in result.problems)
+
+
+def test_validate_store_reports_missing_store(tmp_path: Path) -> None:
+    from nyc311.store import validate_store
+
+    result = validate_store(
+        DataPaths(tmp_path / "data"),
+        MONTH,
+        date(2020, 1, 1),
+    )
+
+    assert not result.ok
+    assert "no detail partitions found" in result.problems
+    assert "open snapshot is missing" in result.problems
+
+
+def test_validate_store_rejects_partitions_before_detail_start(
+    tmp_path: Path,
+    manifest: dict,
+    sample_rows: list[dict],
+) -> None:
+    from nyc311.store import validate_store
+
+    paths = DataPaths(tmp_path / "data")
+    frame = frame_from_rows(
+        [sample_rows[0]],
+        manifest,
+        datetime(2026, 10, 2, 12, tzinfo=timezone.utc),
+    )
+    frame["created_date"] = pd.Timestamp("2026-10-02T10:00:00")
+    upsert_partition(paths, date(2026, 10, 1), frame)
+
+    result = validate_store(paths, MONTH, date(2020, 1, 1))
+
+    assert not result.ok
+    assert any(
+        "before detail_start" in problem for problem in result.problems
+    )

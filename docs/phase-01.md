@@ -11,7 +11,7 @@ Prove the external Socrata contract and build the local ingestion foundation bef
 - a bounded local Parquet sample;
 - tests and operating documentation.
 
-No GitHub repository, commit, push, pull request, workflow dispatch, deployment, or external configuration change was made.
+At the time of Phase 1, no GitHub repository, commit, push, pull request, workflow dispatch, deployment, or external configuration change was made.
 
 ## Files created
 

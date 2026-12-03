@@ -1,6 +1,6 @@
 # Phase 2 — Catch-up slice plan
 
-**Status: implemented with deterministic fake-client tests. No live fetch or data run has been performed for this slice. The implementation is committed on branch `phase2-repo-update` and included in open pull request #1. No GitHub Actions workflow or deployment has been run.**
+**Status: implemented with deterministic fake-client tests. The catch-up slice merged on `main` as `6d03bd6`; the catch-up tail fix is on `main` in `88821fe`; the stale-source failure-record/pending-history fixes are on `phase2-complete` in `8fa21bd`. No GitHub Actions workflow or deployment has been run.**
 
 This follows the approved Phase 2 plan (`docs/phase-02-plan.md`) and adds the one-time catch-up after the 24-month detail backfill and pre-window snapshot. It does not implement the daily `update` command.
 

@@ -51,3 +51,19 @@ def test_settings_rejects_invalid_catchup_values() -> None:
         Settings(overlap_minutes=-1)
     with pytest.raises(ValueError, match="catchup_memory_limit_mb"):
         Settings(catchup_memory_limit_mb=0)
+
+
+def test_settings_raw_retention_defaults_and_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("NYC311_RAW_RETENTION_DAYS", raising=False)
+
+    assert Settings.from_env().raw_retention_days == 60
+
+    monkeypatch.setenv("NYC311_RAW_RETENTION_DAYS", "0")
+    assert Settings.from_env().raw_retention_days == 0
+
+
+def test_settings_rejects_negative_raw_retention() -> None:
+    with pytest.raises(ValueError, match="raw_retention_days"):
+        Settings(raw_retention_days=-1)
