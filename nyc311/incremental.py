@@ -421,6 +421,18 @@ def _fetch_result(
     )
 
 
+def _catchup_end(client: SocrataClient) -> datetime:
+    """Return the newest source time the catch-up must include."""
+
+    end = client.source_updated_at(client.metadata())
+    latest = client.latest_updated_at()
+    if latest is not None and latest > end:
+        # ``rowsUpdatedAt`` can precede the rows from the same publication;
+        # fetch through the actual newest row or the tail is silently lost.
+        return latest
+    return end
+
+
 def run_catchup(
     client: SocrataClient,
     checkpoint: Checkpoint,
@@ -462,7 +474,7 @@ def run_catchup(
             result,
         )
     try:
-        end = client.source_updated_at(client.metadata())
+        end = _catchup_end(client)
     except Exception as exc:
         result = _result(start=start, end=start, batch=None)
         raise CatchupRunError(exc, result) from exc

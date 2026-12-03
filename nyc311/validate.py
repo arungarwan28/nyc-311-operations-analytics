@@ -71,6 +71,12 @@ def _malformed_local_timestamp_counts(
         non_null = values.notna()
         if not non_null.any():
             continue
+        # CSV represents a null calendar_date as an empty field. A blank is a
+        # missing value, not a malformed one; normalize_rows already parses it
+        # to NaT, so only non-empty values should be checked here.
+        non_null &= values.astype("string").str.strip().ne("")
+        if not non_null.any():
+            continue
         parsed = pd.to_datetime(values, errors="coerce")
         malformed = int((non_null & parsed.isna()).sum())
         if malformed:

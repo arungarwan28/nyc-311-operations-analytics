@@ -55,13 +55,16 @@ class FetchClient:
         counts: list[int],
         pages_by_attempt: list[list[list[dict]]],
         end: datetime = CATCHUP_END,
+        latest_end: datetime | None = None,
         open_before: int = 0,
     ) -> None:
         self.counts = list(counts)
         self.pages_by_attempt = pages_by_attempt
         self.end = end
+        self.latest_end = latest_end
         self.open_before = open_before
         self.count_calls: list[tuple[datetime, datetime]] = []
+        self.fetch_bounds: list[tuple[datetime, datetime]] = []
         self.page_sizes: list[int] = []
         self.fetch_calls = 0
         self.open_before_calls: list[datetime] = []
@@ -79,6 +82,7 @@ class FetchClient:
         page_size: int = 5_000,
         max_rows: int | None = None,
     ):
+        self.fetch_bounds.append((start, end))
         self.page_sizes.append(page_size)
         pages = self.pages_by_attempt[self.fetch_calls]
         self.fetch_calls += 1
@@ -89,6 +93,9 @@ class FetchClient:
 
     def source_updated_at(self, metadata: dict) -> datetime:
         return self.end
+
+    def latest_updated_at(self) -> datetime | None:
+        return self.latest_end
 
     def count_open_before(self, cutoff: datetime) -> int:
         self.open_before_calls.append(cutoff)
@@ -385,6 +392,55 @@ def test_run_catchup_routes_without_advancing_checkpoint(
     assert checkpoint.backfill_status != "complete"
     assert checkpoint.incremental_watermark is None
     assert read_partition(paths.request_partition(date(2025, 1, 1)), date(2025, 1, 1)) is not None
+
+
+def test_run_catchup_uses_latest_row_time_after_metadata(
+    tmp_path: Path, manifest: dict
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint = make_checkpoint(paths)
+    write_snapshot(paths, [], fields=manifest["selected_fields"])
+    latest = CATCHUP_END + timedelta(seconds=34)
+    client = FetchClient(
+        counts=[1],
+        pages_by_attempt=[
+            [
+                [
+                    make_row(
+                        "tail",
+                        created="2026-12-01T10:00:00",
+                        updated=latest.isoformat(),
+                    )
+                ]
+            ]
+        ],
+        end=CATCHUP_END,
+        latest_end=latest,
+    )
+
+    result = run_catchup(
+        client,
+        checkpoint,
+        paths,
+        history_start=date(2024, 10, 1),
+        select_fields=manifest["selected_fields"],
+        now=NOW,
+    )
+
+    assert client.count_calls == [
+        (BACKFILL_START - timedelta(minutes=15), latest)
+    ]
+    assert client.fetch_bounds == [
+        (BACKFILL_START - timedelta(minutes=15), latest)
+    ]
+    assert result.window_end == latest
+    assert result.routing_complete
+    assert result.partitions[0].path == paths.request_partition(
+        date(2026, 12, 1)
+    )
+    assert read_partition(
+        paths.request_partition(date(2026, 12, 1)), date(2026, 12, 1)
+    ) is not None
 
 
 def test_run_catchup_rejects_pre_history_open_row_before_writing(

@@ -45,6 +45,56 @@ def test_metadata_and_source_timestamp(tmp_path: Path) -> None:
 
 
 @responses.activate
+def test_latest_updated_at_reads_newest_row_timestamp(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    responses.add(
+        responses.GET,
+        settings.resource_url,
+        json=[{"max_updated_at": "2026-12-02T02:45:44.355Z"}],
+        status=200,
+    )
+
+    client = SocrataClient(settings, sleep=lambda _: None)
+
+    assert client.latest_updated_at() == datetime(
+        2026, 12, 2, 2, 45, 44, 355000, tzinfo=timezone.utc
+    )
+    query = unquote_plus(responses.calls[0].request.url or "")
+    assert "$select=max(:updated_at)" in query
+
+
+@responses.activate
+def test_latest_updated_at_allows_an_empty_dataset(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    responses.add(
+        responses.GET,
+        settings.resource_url,
+        json=[{"max_updated_at": None}],
+        status=200,
+    )
+
+    client = SocrataClient(settings, sleep=lambda _: None)
+
+    assert client.latest_updated_at() is None
+
+
+@responses.activate
+def test_latest_updated_at_rejects_an_invalid_value(tmp_path: Path) -> None:
+    settings = make_settings(tmp_path)
+    responses.add(
+        responses.GET,
+        settings.resource_url,
+        json=[{"max_updated_at": "not-a-timestamp"}],
+        status=200,
+    )
+
+    client = SocrataClient(settings, sleep=lambda _: None)
+
+    with pytest.raises(SocrataError, match="Invalid latest"):
+        client.latest_updated_at()
+
+
+@responses.activate
 def test_iter_updated_window_uses_keyset_pagination(tmp_path: Path) -> None:
     settings = make_settings(tmp_path, page_size=2)
     responses.add(
