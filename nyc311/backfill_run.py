@@ -25,6 +25,8 @@ from .checkpoint import (
     RunHistory,
     RunRecord,
     new_run_id,
+    recover_pending_run,
+    save_history_with_pending,
 )
 from .config import (
     DEFAULT_CATCHUP_MEMORY_LIMIT_MB,
@@ -696,7 +698,7 @@ def execute_backfill(
 
     history_path = paths.state_dir / "runs.json"
     history = RunHistory.load(history_path)
-    _recover_pending_run(
+    recover_pending_run(
         history,
         history_path,
         paths.state_dir / "pending_run.json",
@@ -926,7 +928,7 @@ def execute_backfill(
     record.status = "succeeded"
     record.finished_at = _finished_at(timestamp)
     _apply_result(record, checkpoint, result)
-    _save_history_with_pending(
+    save_history_with_pending(
         history,
         history_path,
         paths.state_dir / "pending_run.json",
@@ -1107,60 +1109,6 @@ def _apply_result(
         record.warnings.extend(
             f"catchup: {warning}" for warning in counted.warnings
         )
-
-
-def _recover_pending_run(
-    history: RunHistory,
-    history_path: Path,
-    pending_path: Path,
-) -> None:
-    if not pending_path.exists():
-        return
-    try:
-        payload = json.loads(pending_path.read_text(encoding="utf-8"))
-        record = RunRecord.from_dict(payload)
-        if record.status != "succeeded":
-            raise CheckpointError("pending run is not successful")
-    except (OSError, json.JSONDecodeError, CheckpointError) as exc:
-        raise CheckpointError(
-            f"Could not recover pending run: {exc}"
-        ) from exc
-
-    for index, existing in enumerate(history.records):
-        if existing.run_id == record.run_id:
-            history.records[index] = record
-            break
-    else:
-        history.append(record)
-    history.save(history_path)
-    pending_path.unlink(missing_ok=True)
-
-
-def _write_pending_run(pending_path: Path, record: RunRecord) -> None:
-    pending_path.parent.mkdir(parents=True, exist_ok=True)
-    temp_path = pending_path.with_name(f".{pending_path.name}.tmp")
-    try:
-        temp_path.write_text(
-            json.dumps(record.to_dict(), indent=2) + "\n",
-            encoding="utf-8",
-        )
-        temp_path.replace(pending_path)
-    finally:
-        temp_path.unlink(missing_ok=True)
-
-
-def _save_history_with_pending(
-    history: RunHistory,
-    history_path: Path,
-    pending_path: Path,
-    record: RunRecord,
-) -> None:
-    _write_pending_run(pending_path, record)
-    try:
-        history.save(history_path)
-    except Exception:
-        history.save(history_path)
-    pending_path.unlink(missing_ok=True)
 
 
 def _window_bounds(

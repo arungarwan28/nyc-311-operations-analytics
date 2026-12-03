@@ -1686,6 +1686,41 @@ def test_execute_backfill_catchup_requires_snapshot_file(
     assert not (paths.state_dir / "pending_run.json").exists()
 
 
+def test_execute_backfill_records_failed_catchup_for_stale_source(
+    tmp_path: Path, manifest: dict
+) -> None:
+    paths = DataPaths(tmp_path / "data")
+    checkpoint, months, snapshot = make_full_catchup_fixture(paths, manifest)
+    checkpoint.save(paths.state_dir / "checkpoint.json", updated_at=NOW)
+    client = FakeClient([], [], catchup_end=NOW - timedelta(minutes=16))
+
+    with pytest.raises(IngestError, match="not after catch-up start"):
+        execute_backfill(
+            client,
+            checkpoint,
+            paths,
+            months,
+            run_id=RUN_1,
+            select_fields=manifest["selected_fields"],
+            started_at=NOW,
+            source_updated_at=NOW,
+            snapshot=snapshot,
+        )
+
+    record = RunHistory.load(paths.state_dir / "runs.json").records[-1]
+    assert record.status == "failed"
+    assert record.errors == [
+        "IngestError: source update time is not after catch-up start"
+    ]
+    assert record.catchup_start == NOW - timedelta(minutes=15)
+    assert record.catchup_end == NOW - timedelta(minutes=15)
+    on_disk = Checkpoint.load(paths.state_dir / "checkpoint.json")
+    assert on_disk is not None
+    assert on_disk.backfill_status == "in_progress"
+    assert on_disk.snapshot_status == "complete"
+    assert not (paths.state_dir / "pending_run.json").exists()
+
+
 def mark_full_backfill_complete(checkpoint: Checkpoint) -> None:
     checkpoint.mark_catchup(
         NOW - timedelta(minutes=15),

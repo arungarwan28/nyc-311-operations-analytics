@@ -2,9 +2,9 @@
 
 A Data Analyst portfolio project built on the official NYC 311 service-request dataset. The target product is a public dashboard that shows request volume, resolution performance, borough and agency comparisons, open-request aging, geographic hotspots, trends, data-quality status, and business recommendations.
 
-**Current phase: Phase 2 — local backfill and ingestion in progress. Month math, the shared live-contract helper, the DuckDB store, the checkpoint/run-history module, a no-write backfill planner, the created-window CSV transport, the multi-month backfill loop with resume and run history, the backfill CLI, the pre-window open snapshot pipeline, and the approved post-backfill catch-up slice are implemented and tested. The daily incremental `update` command, analytical marts, raw-batch retention, the `status` command, and full Phase 2 completion remain unfinished. No Phase 2 backfill, snapshot, or catch-up has run live.**
+**Current phase: Phase 2 — implementation complete locally; live acceptance pending. Month math, the shared live-contract helper, the DuckDB store, checkpoint/run history, the no-write planner, the created-window CSV transport, the multi-month backfill loop, the open snapshot, catch-up, the daily `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation are implemented and covered by 288 tests. No Phase 2 backfill, snapshot, catch-up, or update has run live; the 24-month acceptance run on your machine, followed by one live update, is the remaining gate.**
 
-> **GitHub status (2026-12-01):** The project is published in the public GitHub repository on branch `phase2-repo-update`, with pull request #1 open against `main`. The Phase 2 automated test suite has been independently verified with 239 passing tests. No live backfill, production deployment, or GitHub Actions workflow run has been performed.
+> **GitHub status (2026-12-03):** the project is published in the public GitHub repository `arungarwan28/nyc-311-operations-analytics`; pull request #1 was squash-merged into `main` as commit `6d03bd6`. This working tree adds the catch-up tail fix (the source's `rowsUpdatedAt` can precede or follow the newest row's `:updated_at`), the catch-up failure-record fix, the incremental update/retention slice, the smoke mart, `status`, and global validation, with 288 passing tests. No deployment or GitHub Actions workflow has been run.
 
 ## Business question
 
@@ -85,7 +85,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Expected: **240 passed**.
+Expected: **288 passed**.
 
 ### 4. Probe the live source contract (read-only)
 
@@ -145,6 +145,23 @@ python -m nyc311.cli backfill --as-of 2026-11-30 --months 24
 
 Catch-up is automatic in this full run. `--skip-open-snapshot` reports `catchup_status: skipped` and leaves the checkpoint in progress. No Phase 2 backfill, snapshot, or catch-up has run live.
 
+### 9. Apply one incremental update (live; not run yet)
+
+```bash
+python -m nyc311.cli update --dry-run
+python -m nyc311.cli update
+```
+
+`update` requires a complete checkpoint and open snapshot from the 24-month run. It fetches the fixed `:updated_at` window from `watermark − 15 minutes` to the source update time, writes the cleaned batch under `raw/increments/<run_id>/`, routes it through the shared store, rebuilds `mart/monthly_volume.parquet`, validates the whole store, then advances the watermark. A failed run leaves the watermark unchanged and records a `failed` entry. A second identical update is a successful no-op. `--dry-run` prints the resolved window without writing checkpoint, history, curated data, or the mart; it still reads live metadata.
+
+### 10. Inspect state
+
+```bash
+python -m nyc311.cli status
+```
+
+`status` is read-only. It prints checkpoint status, the watermark, partition months and row counts, snapshot and quarantine counts, mart freshness, the last successful and failed runs, and global validation problems. It exits 0 only when the backfill is complete, validation passes, and the mart is readable, non-empty, and has the full nine-column schema and a request total that reconciles with the current detail row count; an empty or incomplete directory exits 1 with the same JSON shape and no traceback.
+
 ### Optional configuration
 
 Copy `.env.example` to `.env` for documentation, but the code reads environment variables directly; it does not auto-load `.env`. Export values in your shell if needed. `SOCRATA_APP_TOKEN` is optional and should never be committed.
@@ -153,6 +170,7 @@ Copy `.env.example` to `.env` for documentation, but the code reads environment 
 export SOCRATA_APP_TOKEN="..."
 export NYC311_OVERLAP_MINUTES=15
 export NYC311_CATCHUP_MEMORY_LIMIT_MB=1024
+export NYC311_RAW_RETENTION_DAYS=60
 ```
 
 ## Project layout
@@ -164,7 +182,8 @@ export NYC311_CATCHUP_MEMORY_LIMIT_MB=1024
 ├── nyc311/
 │   ├── backfill.py            # pure 24-month/open-snapshot planner
 │   ├── backfill_run.py        # detail/snapshot/catch-up executor: resume, commit, history
-│   ├── incremental.py         # fixed-window catch-up: fetch, preflight, apply
+│   ├── incremental.py         # fixed-window catch-up/update: fetch, preflight, apply
+│   ├── marts.py               # DuckDB monthly-volume smoke mart
 │   ├── checkpoint.py          # atomic checkpoint and bounded run history
 │   ├── cli.py                 # probe, sample, verify, backfill run/dry run, config
 │   ├── config.py              # environment-driven settings
@@ -188,6 +207,7 @@ export NYC311_CATCHUP_MEMORY_LIMIT_MB=1024
 │   ├── test_contract.py
 │   ├── test_incremental.py
 │   ├── test_ingest.py
+│   ├── test_marts.py
 │   ├── test_periods.py
 │   ├── test_schema.py
 │   ├── test_socrata.py
@@ -250,7 +270,7 @@ See [docs/data_dictionary.md](docs/data_dictionary.md) for the field-level refer
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Foundation, live schema/system-field proof, bounded Parquet sample, tests | Complete locally |
-| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | In progress — store, checkpoint/run history, dry-run planner, created-window transport, multi-month loop/CLI, open snapshot pipeline, and catch-up slice verified; no Phase 2 backfill/snapshot/catch-up live run |
+| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Code complete locally — backfill/snapshot/catch-up, `update` + 60-day retention, smoke mart, `status`, global validation, 288 tests; live 24-month acceptance and first live update pending on your machine |
 | 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Not started |
 | 4 | Static interactive dashboard with source/last-run/failure status | Not started |
 | 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Not started; you execute Git and Actions |
@@ -282,3 +302,4 @@ The dataset is public and contains no customer-identifying information. Historic
 - [Data dictionary](docs/data_dictionary.md)
 - [Phase 1 implementation and test log](docs/phase-01.md)
 - [Phase 2 implementation plan](docs/phase-02-plan.md)
+- [Phase 2 implementation report](docs/phase-02.md)
