@@ -1,6 +1,6 @@
 # Phase 2 — implementation report
 
-**Status: code complete locally with 288 passing tests. No live Phase 2 backfill, snapshot, catch-up, or update has run. The 24-month acceptance run and the first live update are user-run steps; this document does not claim them.**
+**Status: code-complete at `8fa21bd` with 288 passing tests. No live Phase 2 backfill, snapshot, catch-up, or update has run. The 24-month acceptance run and two live updates (the second a no-op) are user-run steps; this document does not claim them.**
 
 Phase 2 builds the local analytical store: 24 monthly detail partitions keyed by created month, a pre-window open snapshot, a checkpoint and bounded run history, a daily fixed-window update, one smoke mart, and read-only status. It does not schedule, deploy, or publish anything.
 
@@ -76,8 +76,8 @@ Successful incremental batches live under `raw/increments/<run_id>/` with a `_SU
 
 ## What remains
 
-1. The live 24-month acceptance run in `data-fresh` on your machine, following `data/raw/phase-02-closeout-runbook.md`.
+1. The live 24-month acceptance run in `data-fresh` on your machine, following `docs/phase-02-closeout-runbook.md`.
 2. One live `update` and a second no-op `update` against that accepted store, confirming the mart, watermark, raw batch, and history.
-3. Recording the real detail, snapshot, catch-up, mart, and watermark numbers in the README closeout block.
+3. Recording the real detail, snapshot, catch-up, mart, and watermark numbers in the Phase 2 acceptance table in the README.
 
 Until those are done, Phase 2 is code-complete, not acceptance-complete.

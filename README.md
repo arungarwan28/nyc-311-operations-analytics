@@ -2,9 +2,9 @@
 
 A Data Analyst portfolio project built on the official NYC 311 service-request dataset. The target product is a public dashboard that shows request volume, resolution performance, borough and agency comparisons, open-request aging, geographic hotspots, trends, data-quality status, and business recommendations.
 
-**Current phase: Phase 2 — implementation complete locally; live acceptance pending. Month math, the shared live-contract helper, the DuckDB store, checkpoint/run history, the no-write planner, the created-window CSV transport, the multi-month backfill loop, the open snapshot, catch-up, the daily `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation are implemented and covered by 288 tests. No Phase 2 backfill, snapshot, catch-up, or update has run live; the 24-month acceptance run on your machine, followed by one live update, is the remaining gate.**
+**Current phase: Phase 2 — code-complete; live acceptance pending. Month math, the shared live-contract helper, the DuckDB store, checkpoint/run history, the no-write planner, the created-window CSV transport, the multi-month backfill loop, the open snapshot, catch-up, the daily `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation are implemented and covered by 288 tests. No Phase 2 backfill, snapshot, catch-up, or update has run live; the 24-month acceptance run on your machine, followed by two live updates (the second a no-op), is the remaining gate.**
 
-> **GitHub status (2026-12-03):** the project is published in the public GitHub repository `arungarwan28/nyc-311-operations-analytics`; pull request #1 was squash-merged into `main` as commit `6d03bd6`. This working tree adds the catch-up tail fix (the source's `rowsUpdatedAt` can precede or follow the newest row's `:updated_at`), the catch-up failure-record fix, the incremental update/retention slice, the smoke mart, `status`, and global validation, with 288 passing tests. No deployment or GitHub Actions workflow has been run.
+> **GitHub status (2026-12-03):** the project is published in the public GitHub repository `arungarwan28/nyc-311-operations-analytics`. PR #1 was squash-merged as `6d03bd6`; PR #2 was squash-merged as `88821fe`. The Phase 2 code at `8fa21bd` adds the incremental update/60-day retention slice, the smoke mart, `status`, global validation, and the catch-up failure-record/pending-history fixes, with 288 passing tests. The docs follow-up on this branch is the only change beyond that commit. The catch-up tail fix (`_catchup_end`) is already on `main` in `88821fe`. No deployment or GitHub Actions workflow has been run.
 
 ## Business question
 
@@ -185,7 +185,7 @@ export NYC311_RAW_RETENTION_DAYS=60
 │   ├── incremental.py         # fixed-window catch-up/update: fetch, preflight, apply
 │   ├── marts.py               # DuckDB monthly-volume smoke mart
 │   ├── checkpoint.py          # atomic checkpoint and bounded run history
-│   ├── cli.py                 # probe, sample, verify, backfill run/dry run, config
+│   ├── cli.py                 # probe, sample, verify, backfill, update, status, config
 │   ├── config.py              # environment-driven settings
 │   ├── contract.py            # shared live metadata/system-field contract check
 │   ├── errors.py              # expected pipeline exceptions
@@ -218,8 +218,13 @@ export NYC311_RAW_RETENTION_DAYS=60
 ├── docs/
 │   ├── architecture.md
 │   ├── data_dictionary.md
+│   ├── follow-up-tracker.md
 │   ├── phase-01.md
-│   └── phase-02-plan.md
+│   ├── phase-02-catch-up-slice.md
+│   ├── phase-02-closeout-runbook.md
+│   ├── phase-02-incremental-slice.md
+│   ├── phase-02-plan.md
+│   └── phase-02.md
 ├── .env.example
 ├── .gitignore
 ├── .python-version
@@ -265,12 +270,39 @@ Key decisions:
 
 See [docs/data_dictionary.md](docs/data_dictionary.md) for the field-level reference.
 
+## Phase 2 acceptance
+
+**Status: not accepted.** No live 24-month backfill, snapshot, catch-up, or update has run.
+
+Follow [the Phase 2 closeout runbook](docs/phase-02-closeout-runbook.md). After the run, record the evidence in the table below.
+
+| Item | Result |
+|---|---|
+| As-of date | TBD |
+| Dry run / smoke / 19-column partition check | TBD |
+| Per-month detail counts (or log path) | TBD |
+| Detail partitions / total rows / unique keys | TBD |
+| Open snapshot rows | TBD |
+| Catch-up window / expected / fetched / unique | TBD |
+| First update: expected / fetched / unique | TBD |
+| Second update: expected / fetched / unique | TBD |
+| First update raw path / size / 60-day projection | TBD |
+| Mart groups / requests | TBD |
+| Curated keys / mart requests | TBD |
+| Watermark after each update | TBD |
+| Backfill runtime / disk size | TBD |
+| `verify_phase2.py` / `status` result | TBD |
+| Last `runs.json` record / rerun evidence | TBD |
+| Retention/pruning test evidence | TBD |
+
+Do not mark Phase 2 complete until every row is filled from a live run.
+
 ## Roadmap
 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Foundation, live schema/system-field proof, bounded Parquet sample, tests | Complete locally |
-| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Code complete locally — backfill/snapshot/catch-up, `update` + 60-day retention, smoke mart, `status`, global validation, 288 tests; live 24-month acceptance and first live update pending on your machine |
+| 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Code-complete — backfill/snapshot/catch-up, `update` + 60-day retention, smoke mart, `status`, global validation, 288 tests; live 24-month acceptance and two live updates pending on your machine |
 | 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Not started |
 | 4 | Static interactive dashboard with source/last-run/failure status | Not started |
 | 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Not started; you execute Git and Actions |
@@ -303,3 +335,5 @@ The dataset is public and contains no customer-identifying information. Historic
 - [Phase 1 implementation and test log](docs/phase-01.md)
 - [Phase 2 implementation plan](docs/phase-02-plan.md)
 - [Phase 2 implementation report](docs/phase-02.md)
+- [Phase 2 closeout runbook](docs/phase-02-closeout-runbook.md)
+- [Phase 2/3 follow-up tracker](docs/follow-up-tracker.md)

@@ -1,10 +1,10 @@
 # Follow-up tracker — Phase 2 and Phase 3
 
-**Status: tracking only.** P2-2 and P2-3 are implemented and tested locally; P2-1 (live acceptance) is not started. Phase 3 items remain proposals, not authorized. P2 gates are in dependency order; Phase 3 items are ranked by value. Live runs, pushes, workflows, and deployments remain yours to approve and execute.
+**Status: tracking only.** P2-2 and P2-3 are code-complete and tested at `8fa21bd`; P2-1 (live acceptance) is not started. Phase 3 items remain proposals, not authorized. P2 gates are in dependency order; Phase 3 items are ranked by value. Live runs, pushes, workflows, and deployments remain yours to approve and execute.
 
-Derived 2026-12-03 from the Phase 2 closeout review and `docs/phase-03-plan.md`; it records ranking and exit signals, not the plans.
+Derived 2026-12-03 from the Phase 2 closeout review and the Phase 3 planning notes; it records ranking and exit signals, not the plans.
 
-**Gate.** Phase 3 starts only when the P2 gates are done (the entry gate in `docs/phase-03-plan.md`), unless you take that plan's decision 1 alternative and fold the deferred slices into Checkpoint 3. The plan is still a proposal, so every `Where` below is contingent on its four decisions.
+**Gate.** Phase 3 starts only when the P2 gates are done. Phase 3 items remain proposals; if the Phase 3 planning notes are approved, their entry gate and decision 1 alternative (folding deferred slices into Checkpoint 3) still apply. No Phase 3 work is authorized.
 
 ## How to read this
 
@@ -17,8 +17,8 @@ Derived 2026-12-03 from the Phase 2 closeout review and `docs/phase-03-plan.md`;
 
 | ID | Item | Why it matters | Done when | Status |
 |---|---|---|---|---|
-| P2-1 | Live acceptance and closeout | The only end-to-end evidence that the 24-month pipeline works against the live source; no other run exercises detail, snapshot, and catch-up together. | Following `data/raw/phase-02-closeout-runbook.md`, `verify_phase2.py data-fresh` prints OK on your Mac; the rerun JSON and `backfill_status: complete` are captured; README closeout numbers record detail, snapshot, catch-up counts, and the watermark. | open |
-| P2-2 | `update` plus 60-day raw retention | Without `update` the store decays daily; without retention a bulk-republish source (hundreds of thousands of rows per window) fills the disk. | One window applies, the watermark advances monotonically, and a second run changes no counts. Per-run batch size is recorded in the README closeout numbers with a 60-day projection; failed and unmarked batches survive pruning. | in progress |
+| P2-1 | Live acceptance and closeout | The only end-to-end evidence that the 24-month pipeline works against the live source; no other run exercises detail, snapshot, and catch-up together. | Following `docs/phase-02-closeout-runbook.md`, `verify_phase2.py data-fresh` prints OK on your Mac; the rerun JSON and `backfill_status: complete` are captured; the README Phase 2 acceptance table records detail, snapshot, catch-up counts, and the watermark. | open |
+| P2-2 | `update` plus 60-day raw retention | Without `update` the store decays daily; without retention a bulk-republish source (hundreds of thousands of rows per window) fills the disk. | One window applies, the watermark advances monotonically, and a second run changes no counts. Per-run batch size is recorded in the README Phase 2 acceptance table with a 60-day projection; failed and unmarked batches survive pruning. | in progress |
 | P2-3 | Smoke mart, `status`, and global validation | Phase 2's completion criteria require a live update to rebuild the smoke mart; `status` and global validation are the standing detectors for partition/snapshot divergence. | The mart reconciles to curated counts. `status` reports on empty, incomplete, and complete stores without writing. Global validation extends the duplicate-key check to overlap and partition-count agreement, with zero violations. | in progress |
 
 ## Phase 3 — ranked optional follow-ups
