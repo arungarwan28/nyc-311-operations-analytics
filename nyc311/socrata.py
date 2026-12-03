@@ -218,6 +218,43 @@ class SocrataClient:
                 f"Invalid rowsUpdatedAt value: {rows_updated_at!r}"
             ) from exc
 
+    def latest_updated_at(self) -> datetime | None:
+        """Return the newest row ``:updated_at`` currently in the dataset.
+
+        ``rowsUpdatedAt`` is the publication's nominal timestamp and can
+        precede the rows it publishes. Catch-up needs the actual newest row
+        timestamp so it does not drop the tail of the latest publication.
+        """
+
+        rows = self._get_json(
+            self.settings.resource_url,
+            params={"$select": "max(:updated_at)"},
+        )
+        if not isinstance(rows, list):
+            raise SocrataError(
+                "Latest-updated-at response was not a JSON array"
+            )
+        if not rows:
+            return None
+        if not isinstance(rows[0], dict):
+            raise SocrataError(
+                f"Unexpected latest-updated-at response: {rows[0]!r}"
+            )
+        value = next(iter(rows[0].values()), None)
+        if value is None:
+            return None
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise SocrataError(
+                f"Invalid latest :updated_at value: {value!r}"
+            ) from exc
+        if parsed.tzinfo is None:
+            raise SocrataError(
+                f"Invalid latest :updated_at value: {value!r}"
+            )
+        return parsed.astimezone(timezone.utc)
+
     def recent_sample(
         self,
         fields: Sequence[str] = (":id", ":updated_at", "unique_key"),

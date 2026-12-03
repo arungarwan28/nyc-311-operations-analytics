@@ -81,6 +81,9 @@ class FakeClient:
     def source_updated_at(self, metadata: dict) -> datetime:
         return self.catchup_end
 
+    def latest_updated_at(self) -> datetime | None:
+        return None
+
     def count_updated_window(self, start: datetime, end: datetime) -> int:
         self.updated_count_calls.append((start, end))
         if self.updated_counts:

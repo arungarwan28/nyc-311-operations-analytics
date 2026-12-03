@@ -32,6 +32,9 @@ class EmptyClient:
             return datetime.fromtimestamp(rows_updated_at, tz=timezone.utc)
         return datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
 
+    def latest_updated_at(self) -> datetime | None:
+        return None
+
     def count_open_before(self, cutoff: datetime) -> int:
         return 0
 
