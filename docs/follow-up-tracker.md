@@ -18,8 +18,8 @@ Derived 2026-12-03 from the Phase 2 closeout review and the Phase 3 planning not
 | ID | Item | Why it matters | Done when | Status |
 |---|---|---|---|---|
 | P2-1 | Live acceptance and closeout | The only end-to-end evidence that the 24-month pipeline works against the live source; no other run exercises detail, snapshot, and catch-up together. | Following `docs/phase-02-closeout-runbook.md`, `verify_phase2.py data-fresh` prints OK on your Mac; the rerun JSON and `backfill_status: complete` are captured; the README Phase 2 acceptance table records detail, snapshot, catch-up counts, and the watermark. | open |
-| P2-2 | `update` plus 60-day raw retention | Without `update` the store decays daily; without retention a bulk-republish source (hundreds of thousands of rows per window) fills the disk. | One window applies, the watermark advances monotonically, and a second run changes no counts. Per-run batch size is recorded in the README Phase 2 acceptance table with a 60-day projection; failed and unmarked batches survive pruning. | in progress |
-| P2-3 | Smoke mart, `status`, and global validation | Phase 2's completion criteria require a live update to rebuild the smoke mart; `status` and global validation are the standing detectors for partition/snapshot divergence. | The mart reconciles to curated counts. `status` reports on empty, incomplete, and complete stores without writing. Global validation extends the duplicate-key check to overlap and partition-count agreement, with zero violations. | in progress |
+| P2-2 | `update` plus 60-day raw retention | Without `update` the store decays daily; without retention a bulk-republish source (hundreds of thousands of rows per window) fills the disk. | One window applies, the watermark advances monotonically, and a second run changes no counts. Per-run batch size is recorded in the README Phase 2 acceptance table with a 60-day projection; failed and unmarked batches survive pruning. | code-complete; live acceptance pending |
+| P2-3 | Smoke mart, `status`, and global validation | Phase 2's completion criteria require a live update to rebuild the smoke mart; `status` and global validation are the standing detectors for partition/snapshot divergence. | The mart reconciles to curated counts. `status` reports on empty, incomplete, and complete stores without writing. Global validation extends the duplicate-key check to overlap and partition-count agreement, with zero violations. | code-complete; live acceptance pending |
 
 ## Phase 3 — ranked follow-ups
 
@@ -39,7 +39,7 @@ Derived 2026-12-03 from the Phase 2 closeout review and the Phase 3 planning not
 | Phase | Deliverable | Evidence | Status |
 |---|---|---|---|
 | 4 | Static dashboard | `site/`, `tests/test_site.py`, labeled synthetic build via `scripts/build_demo_data.py` | code-complete; not deployed |
-| 5 | Automation and Pages | `.github/workflows/tests.yml`, `backfill.yml`, `refresh.yml`; `docs/phase-05-runbook.md` | code-complete; workflows not executed |
+| 5 | Automation and Pages | `.github/workflows/tests.yml`, `backfill.yml`, `refresh.yml`; `docs/phase-05-runbook.md` | code-complete; `tests` passed on PR #4 and `main`; `backfill`, `refresh`, and Pages deployment not executed |
 | 6 | Forecast, recommendations, portfolio | `nyc311/forecast.py`, `nyc311/recommendations.py`, `tests/test_forecast.py`, `tests/test_recommendations.py`, `docs/portfolio.md` | code-complete; live accuracy not measured |
 
 The live gate is unchanged: the dashboard and every downstream export need the
@@ -60,4 +60,4 @@ P2-1, because everything else is measured against the accepted store; then P2-2 
 
 ## Explicitly not in this tracker
 
-Scheduling, GitHub Actions, Pages or any deployment, the dashboard front end, forecasting, recommendations, any hand-edit of accepted data or checkpoint state, and any live ingestion other than the acceptance runs you perform yourself.
+Live Phase 2 acceptance, live Phase 3 analysis, and any workflow run, deployment, scheduling activation, or hand-edit of accepted data or checkpoint state. The dashboard, Actions workflows, forecast, and recommendations are documented in the Phase 4–6 table above; this tracker does not authorize running or deploying them.
