@@ -280,6 +280,7 @@ def build_status(
     pack: MartPack | None,
     generated_at: datetime,
     dashboard_run_id: str | None,
+    dashboard_exists: bool | None = None,
     failure: str | None = None,
 ) -> dict[str, Any]:
     """Build the status payload even when the store is incomplete or failed."""
@@ -305,12 +306,24 @@ def build_status(
     )
     # A dashboard from a different run is stale even when the store is healthy.
     # Report it as failed but still write the payload (exit 0); raising would
-    # close the publication gate and leave the previous page live.
+    # close the publication gate and leave the previous page live. When the
+    # run history is empty or has no successful record, the checkpoint still
+    # records the last successful update; use it rather than silently
+    # accepting a mismatched dashboard.
+    expected_success_run_id = (
+        last_success.run_id
+        if last_success is not None
+        else (
+            checkpoint.last_successful_run_id
+            if checkpoint is not None
+            else None
+        )
+    )
     stale_dashboard = (
         failure is None
         and dashboard_run_id is not None
-        and last_success is not None
-        and dashboard_run_id != last_success.run_id
+        and expected_success_run_id is not None
+        and dashboard_run_id != expected_success_run_id
     )
     state = "missing"
     if failure is not None:
@@ -333,6 +346,8 @@ def build_status(
             state = "failed"
         elif last_attempt is not None and last_attempt.status == "running":
             state = "running"
+        elif dashboard_exists is False:
+            state = "missing"
         elif (
             last_attempt is not None
             and last_attempt.status == "failed"
@@ -362,7 +377,7 @@ def build_status(
             error = (
                 "StaleDashboardError: dashboard.json run id "
                 f"{dashboard_run_id} does not match the last successful run "
-                f"{last_success.run_id}; rerun analyze"
+                f"{expected_success_run_id}; rerun analyze"
             )
         elif coverage is not None and not coverage.ok:
             error = "CoverageError: " + "; ".join(coverage.problems)

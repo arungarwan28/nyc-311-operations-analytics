@@ -6,7 +6,7 @@
 
 - Run from the repository root on the Mac that will hold the accepted data.
 - A virtual environment exists with `requirements-dev.txt` installed. The README quick start creates `.venv`; use `.venv312` if that is your environment, and set `PY` to match.
-- `pytest` passes: **354 passed**.
+- `pytest` passes: **356 passed**.
 - Record the commit SHA before starting (`git rev-parse HEAD`). The runbook and the code must be the same commit.
 - `verify_phase2.py` sits at the repository root and is run as shown in step 3.
 - Use a **fresh** data directory for the full run. The checkpoint stores the detail-start anchor, so a reduced smoke run must not use the eventual 24-month directory.
@@ -387,7 +387,7 @@ Copy the results into the **Phase 2 acceptance** table in `README.md`, and the s
 - backfill runtime and disk size;
 - `verify_phase2.py` and `status` results;
 - the last `runs.json` record or rerun JSON path;
-- retention/pruning evidence: the 354-test result (marked/unmarked batch tests) and any manual old-batch check;
+- retention/pruning evidence: the 356-test result (marked/unmarked batch tests) and any manual old-batch check;
 - live analysis: the `analyze` command and run date, `meta.run_id`, `status.state`, and the quality status;
 - detail rows versus the deduplicated detail population, and open backlog versus the `open_aging` total;
 - insights count, recommendation ids, and the forecast window, slope, R², and keep/demote/remove decision;

@@ -378,6 +378,7 @@ def export_status(
         pack=None,
         generated_at=timestamp,
         dashboard_run_id=dashboard_run_id,
+        dashboard_exists=dashboard_exists,
         failure=reported_failure,
     )
     return atomic_write_json(out_dir / "status.json", status)

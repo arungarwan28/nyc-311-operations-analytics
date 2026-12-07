@@ -63,6 +63,41 @@ def test_successful_status_export_opens_the_gate(
     assert deployment_allowed("success") is True
 
 
+def test_missing_dashboard_writes_failed_status_without_creating_one(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths, out = _analyzed_store(tmp_path, manifest)
+    dashboard = out / "dashboard.json"
+    dashboard.unlink()
+    monkeypatch.delenv("PUBLICATION_FAILURE", raising=False)
+
+    from scripts.refresh_publication import main as refresh_main
+
+    assert (
+        refresh_main(
+            [
+                "export",
+                "--data-dir",
+                str(paths.root),
+                "--out-dir",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    status = json.loads((out / "status.json").read_text(encoding="utf-8"))
+    assert status["state"] == "missing"
+    assert status["ok"] is False
+    assert status["dashboard_run_id"] is None
+    assert not dashboard.exists()
+    assert deployment_allowed("success") is True
+
+
 def test_failure_branch_preserves_dashboard_and_opens_the_gate(
     tmp_path: Path, manifest: dict
 ) -> None:
@@ -127,6 +162,48 @@ def test_stale_dashboard_writes_failed_status_preserves_dashboard_and_opens_gate
     else:
         assert stale_run_id in status["error"]
         assert RUN_ID in status["error"]
+    assert dashboard.read_bytes() == before
+    assert deployment_allowed("success") is True
+
+
+def test_stale_dashboard_with_empty_run_history_uses_checkpoint_run_id(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths, out = _analyzed_store(tmp_path, manifest)
+    dashboard = out / "dashboard.json"
+    payload = json.loads(dashboard.read_text(encoding="utf-8"))
+    stale_run_id = "20261202T120000Z-stale000"
+    payload["meta"]["run_id"] = stale_run_id
+    dashboard.write_text(json.dumps(payload), encoding="utf-8")
+    before = dashboard.read_bytes()
+    (paths.state_dir / "runs.json").unlink()
+    monkeypatch.delenv("PUBLICATION_FAILURE", raising=False)
+
+    from scripts.refresh_publication import main as refresh_main
+
+    assert (
+        refresh_main(
+            [
+                "export",
+                "--data-dir",
+                str(paths.root),
+                "--out-dir",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    status = json.loads((out / "status.json").read_text(encoding="utf-8"))
+    assert status["state"] == "failed"
+    assert status["ok"] is False
+    assert status["dashboard_run_id"] == stale_run_id
+    assert "StaleDashboardError" in (status["error"] or "")
+    assert RUN_ID in (status["error"] or "")
     assert dashboard.read_bytes() == before
     assert deployment_allowed("success") is True
 
