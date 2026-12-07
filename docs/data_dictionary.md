@@ -50,23 +50,36 @@ System fields are not returned by default; they are explicitly selected. Phase 1
 
 - `created_date`, `closed_date`, and `resolution_action_updated_date` are **floating timestamps**: NYC wall-clock time without a timezone. They should be compared and subtracted as local wall-clock values.
 - `:updated_at` is a **fixed UTC timestamp** with millisecond precision. It is used only for ingestion, not for resolution calculations.
-- Dataset metadata `rowsUpdatedAt` is second-precision and can lag the newest row-level `:updated_at` by tens of seconds. A window ending exactly at that value can omit rows updated in the sub-second remainder of that second or just after the metadata snapshot; later phases use an overlap and fixed upper bound to absorb this.
+- Dataset metadata `rowsUpdatedAt` is second-precision and can lag the newest row-level `:updated_at` by tens of seconds. A window ending exactly at that value can omit rows updated in the sub-second remainder of that second or just after the metadata snapshot; the pipeline uses an overlap and a fixed upper bound to absorb this.
 - Durations across daylight-saving transitions can differ from elapsed UTC time by up to an hour. This is documented rather than hidden; the dashboard should use the same wall-clock convention consistently.
 - A closed request may have a `closed_date` earlier than `created_date`; this is a source data-quality issue and is flagged.
 
-## Analytical definitions for later phases
+## Analytical definitions used in Phase 3
 
-These definitions will be implemented in the DuckDB marts:
+The executable definitions are in `nyc311/metrics.py`; the marts, dashboard,
+SQL, and tests use the same values.
 
 - **Closed request:** `closed_date` is not null.
 - **Open request:** `closed_date` is null.
-- **Median resolution:** 50th percentile of `resolution_hours` among closed requests with non-negative durations, using an explicit minimum-volume threshold.
-- **P90 resolution:** 90th percentile under the same rules.
-- **Open rate:** open requests ÷ all requests in the relevant cohort.
-- **Open aging:** current age in days for open requests, bucketed (for example 0–7, 8–30, 31–90, 91–180, 180+).
-- **Backlog proxy:** open request count and median open age. The dataset does not contain agency capacity or queue size.
+- **Median resolution:** 50th percentile of `resolution_hours` among closed requests with non-negative durations. A group needs at least **30 timed closures**; below that the counts remain but the percentile is null and flagged `insufficient_data`.
+- **P90 resolution:** 90th percentile under the same population and minimum-sample rule.
+- **Open rate:** open requests ÷ all requests in the relevant cohort. Counts and open rates are not suppressed.
+- **30-day resolution rate:** among a fully mature created-month cohort (month end at least 30 days before the as-of date), the share of requests closed within 720 hours with a non-negative duration; immature cohorts publish a null rate.
+- **Mix-adjusted expected open rate:** an agency's or borough's complaint-type mix weighted by each type's overall open rate. Compare the observed open rate with this expectation; it is a comparison aid, not a causal estimate.
+- **Open aging:** current age in days for open requests, using the fixed Phase 3 bands **0–7, 8–30, 31–90, 91+**. The population combines detail open requests with the pre-window open snapshot.
+- **Complaint mix:** share of detail requests by complaint type and borough; shares sum to 1.
+- **Negative duration:** a closed request with `closed_date < created_date`; retained and flagged, excluded from resolution percentiles.
 - **Workload:** request volume. High volume does not by itself mean poor performance.
-- **Borough rate:** requests per 100,000 residents using a cited population table; raw volume is shown alongside it.
+- **Backlog proxy:** the open-request count, published by age band. The dataset does not contain agency capacity or queue size.
+- **Median open age (not implemented):** the backlog is published as a count and age bands, not as a median age.
+- **Borough rate (not implemented):** requests per 100,000 residents would need a cited population table; raw volume is shown instead, and it is not a per-capita rate.
+
+## Dashboard and derived outputs (Phases 4–6)
+
+- **Dashboard state:** `status.json.state` is one of `ok`, `warn`, `failed`, `incomplete`, `running`, or `missing`. The public page does not treat `failed` or a run-id mismatch as current data.
+- **Projected volume (`volume_forecast`):** a least-squares line fitted on up to 12 complete created months, excluding the partial current month. Below six complete months the projection is unavailable. It is a direction, not a seasonal model or a target.
+- **Recommendation:** an operational follow-up derived from published mart values (mix-adjusted agency gap, 91+ backlog share, high-open complaint type or ZIP, quality warnings). Each carries the evidence, metric, value, and caveat that produced it.
+- **Mix-adjusted expected open rate:** see the metric section above; a positive gap prompts case review rather than proving poor performance.
 
 ## Known caveats
 

@@ -19,6 +19,7 @@ from .backfill import (
     plan_backfill,
     validate_full_backfill_shape,
 )
+from .analysis import export_status, run_analysis
 from .backfill_run import (
     SnapshotPlan,
     execute_backfill,
@@ -35,6 +36,7 @@ from .incremental import (
 )
 from .ingest import fetch_sample, probe_dataset, verify_window
 from .marts import MART_COLUMNS
+from .metrics import DEFAULT_TOP_N, MIN_SAMPLE
 from .paths import DataPaths
 from .periods import nyc_today
 from .schema import load_manifest
@@ -87,6 +89,18 @@ def _non_negative_int(value: str) -> int:
         raise argparse.ArgumentTypeError(
             "Value must not be negative"
         )
+    return parsed
+
+
+def _positive_int(value: str) -> int:
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"Invalid integer: {value!r}"
+        ) from exc
+    if parsed < 1:
+        raise argparse.ArgumentTypeError("Value must be positive")
     return parsed
 
 
@@ -222,6 +236,69 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="Data directory (default: NYC311_DATA_DIR or data).",
+    )
+
+    analyze = subparsers.add_parser(
+        "analyze",
+        help="Build the Phase 3 mart pack and dashboard/status JSON.",
+    )
+    analyze.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Data directory (default: NYC311_DATA_DIR or data).",
+    )
+    analyze.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("site-data"),
+        help="Directory for dashboard.json, status.json, and insights.json.",
+    )
+    analyze.add_argument(
+        "--as-of",
+        type=_date,
+        default=None,
+        help="As-of date for open aging (default: NYC today).",
+    )
+    analyze.add_argument(
+        "--min-n",
+        type=_positive_int,
+        default=MIN_SAMPLE,
+        help=f"Minimum timed closures before a percentile is published (default: {MIN_SAMPLE}).",
+    )
+    analyze.add_argument(
+        "--top-n",
+        type=_positive_int,
+        default=DEFAULT_TOP_N,
+        help=f"Rows per ranked dashboard list (default: {DEFAULT_TOP_N}).",
+    )
+
+    export = subparsers.add_parser(
+        "export-status",
+        help=(
+            "Write status.json without building marts; an existing failed "
+            "state is preserved."
+        ),
+    )
+    export.add_argument(
+        "--data-dir",
+        type=Path,
+        default=None,
+        help="Data directory (default: NYC311_DATA_DIR or data).",
+    )
+    export.add_argument(
+        "--out-dir",
+        type=Path,
+        default=Path("site-data"),
+        help="Directory for status.json.",
+    )
+    export.add_argument(
+        "--failure",
+        default=None,
+        help=(
+            "Force a failed state with this error; used by the refresh "
+            "workflow when an earlier step failed."
+        ),
     )
 
     subparsers.add_parser(
@@ -549,6 +626,45 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "runs_path": str(paths.state_dir / "runs.json"),
                 }
             )
+            return 0
+
+        if args.command == "analyze":
+            paths = DataPaths(args.data_dir or settings.data_dir)
+            result = run_analysis(
+                paths,
+                out_dir=args.out_dir,
+                as_of=args.as_of,
+                min_n=args.min_n,
+                top_n=args.top_n,
+            )
+            _print_json(
+                {
+                    "mode": "analyze",
+                    "run_id": result.run_id,
+                    "detail_rows": result.marts.detail_rows,
+                    "snapshot_rows": result.marts.snapshot_rows,
+                    "open_requests": result.marts.open_requests,
+                    "quality_status": result.quality.status,
+                    "quality_warnings": len(result.quality.warnings),
+                    "marts": {
+                        name: mart.rows
+                        for name, mart in result.marts.by_name.items()
+                    },
+                    "dashboard_path": str(result.dashboard_path),
+                    "status_path": str(result.status_path),
+                    "insights_path": str(result.insights_path),
+                }
+            )
+            return 0
+
+        if args.command == "export-status":
+            paths = DataPaths(args.data_dir or settings.data_dir)
+            path = export_status(
+                paths,
+                out_dir=args.out_dir,
+                failure=args.failure,
+            )
+            _print_json({"mode": "export_status", "status_path": str(path)})
             return 0
 
         if args.command == "status":
