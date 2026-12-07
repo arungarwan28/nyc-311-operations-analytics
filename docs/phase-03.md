@@ -1,8 +1,12 @@
 # Phase 3 implementation report
 
-**Date:** 2026-12-03  
-**Base:** `main` at `db793fd` (Phase 2 merged)  
-**Status:** code-complete on the working branch; live analysis not run
+**Date:** 2026-12-03
+
+**Base:** `main` at `db793fd` (Phase 2 merged)
+
+**Merged:** PR #4 as `936bee5`
+
+**Status:** implemented and merged on `main`; live analysis not run
 
 ## What changed
 
@@ -149,9 +153,11 @@ production 24-month scale.
 - **Partial current month:** the current created month is incomplete by design.
 - **Snapshot aging:** the `91+` band includes pre-window open rows and is
   intentionally older than the detail window.
-- **Generated output:** `site-data/` is not committed by this branch; no
-  front end reads it yet.
-- **No automation:** no GitHub Actions, no Pages/Sites deploy, no scheduler.
+- **Generated output:** `site-data/` is not committed; the Phase 4 dashboard
+  reads it.
+- **No automation at Phase 3 close:** Phase 3 added no GitHub Actions, Pages/Sites
+  deploy, or scheduler. Phase 5 now supplies the workflows; `tests` has run,
+  while `backfill`, `refresh`, and Pages deployment have not.
 - **No causal claims:** insights are associations with caveats, not impact
   estimates.
 

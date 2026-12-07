@@ -1,7 +1,9 @@
 # Phase 4 implementation report — static dashboard
 
-**Date:** 2026-12-06  
-**Base:** Phase 3 working branch  
+**Date:** 2026-12-06
+
+**Base:** Phase 3 tree on `phase3-6-live` (merged as `936bee5`)
+
 **Status:** code-complete; rendered against synthetic demo data, not a live store
 
 ## What changed
