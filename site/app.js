@@ -219,7 +219,9 @@
     } else if (state === "running") {
       detail = "An ingestion run is in progress. Figures are from the previous successful publication.";
     } else if (state === "missing") {
-      detail = "No checkpoint or run history has been published yet.";
+      detail = status && status.checkpoint
+        ? "The checkpoint and run history exist, but dashboard.json has not been published yet. Run analyze after a successful update."
+        : "No checkpoint or run history has been published yet.";
     }
     banner.replaceChildren(label, el("span", { class: "banner-detail", text: detail }));
 

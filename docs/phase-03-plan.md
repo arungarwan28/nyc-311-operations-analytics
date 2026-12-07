@@ -203,7 +203,7 @@ python -m compileall -q nyc311
 The branch adds focused tests for the registry, quality monitor, every mart,
 reconciliation, suppression, accepted-store coverage, insights, export shapes,
 atomic writes, failure statuses, analysis gates, and the two CLI commands. Phase 3 added 42 tests to the 288-test Phase 2 baseline. The full tree now
-reports **356 passed** after Phases 4–6; the Phase 3 slice alone was 330.
+reports **357 passed** after Phases 4–6; the Phase 3 slice alone was 330.
 
 Live acceptance (after Phase 2 closeout):
 

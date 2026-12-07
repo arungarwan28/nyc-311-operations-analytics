@@ -295,6 +295,18 @@ def build_status(
         ),
         None,
     )
+    latest_attempt_failed = (
+        last_attempt is not None
+        and last_attempt.status == "failed"
+        and (
+            last_success is None
+            or (
+                last_attempt.finished_at is not None
+                and last_success.finished_at is not None
+                and last_attempt.finished_at >= last_success.finished_at
+            )
+        )
+    )
     coverage = (
         check_coverage(
             paths,
@@ -346,21 +358,10 @@ def build_status(
             state = "failed"
         elif last_attempt is not None and last_attempt.status == "running":
             state = "running"
+        elif latest_attempt_failed:
+            state = "failed"
         elif dashboard_exists is False:
             state = "missing"
-        elif (
-            last_attempt is not None
-            and last_attempt.status == "failed"
-            and (
-                last_success is None
-                or (
-                    last_attempt.finished_at is not None
-                    and last_success.finished_at is not None
-                    and last_attempt.finished_at >= last_success.finished_at
-                )
-            )
-        ):
-            state = "failed"
         elif quality is not None and quality.status == "warn":
             state = "warn"
         else:
@@ -386,6 +387,16 @@ def build_status(
         elif quality is not None and quality.status == "fail":
             error = "QualityError: " + "; ".join(
                 check.check for check in quality.failures
+            )
+        elif latest_attempt_failed:
+            error = (
+                "LastRunFailedError: the latest update or analysis failed; "
+                "see runs.json"
+            )
+        elif dashboard_exists is False:
+            error = (
+                "MissingDashboardError: dashboard.json has not been published; "
+                "run analyze"
             )
     return {
         "version": STATUS_VERSION,

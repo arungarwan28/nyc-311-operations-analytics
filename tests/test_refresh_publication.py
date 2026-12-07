@@ -9,13 +9,21 @@ import pytest
 import yaml
 
 from nyc311.analysis import run_analysis
+from nyc311.checkpoint import RunHistory
 from nyc311.publication import (
     STATUS_EXPORT_FAILURE,
     deployment_allowed,
     publish_status,
     write_fallback_status,
 )
-from phase3_support import NOW, RUN_ID, make_row, make_store, success_record
+from phase3_support import (
+    NOW,
+    RUN_ID,
+    failed_record,
+    make_row,
+    make_store,
+    success_record,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "refresh.yml"
@@ -63,7 +71,7 @@ def test_successful_status_export_opens_the_gate(
     assert deployment_allowed("success") is True
 
 
-def test_missing_dashboard_writes_failed_status_without_creating_one(
+def test_missing_dashboard_writes_missing_status_without_creating_one(
     tmp_path: Path,
     manifest: dict,
     monkeypatch: pytest.MonkeyPatch,
@@ -94,6 +102,45 @@ def test_missing_dashboard_writes_failed_status_without_creating_one(
     assert status["state"] == "missing"
     assert status["ok"] is False
     assert status["dashboard_run_id"] is None
+    assert "MissingDashboardError" in (status["error"] or "")
+    assert not dashboard.exists()
+    assert deployment_allowed("success") is True
+
+
+def test_failed_last_attempt_with_missing_dashboard_reports_failed(
+    tmp_path: Path,
+    manifest: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    paths, out = _analyzed_store(tmp_path, manifest)
+    dashboard = out / "dashboard.json"
+    dashboard.unlink()
+    history = RunHistory.load(paths.state_dir / "runs.json")
+    history.records.append(failed_record())
+    history.save(paths.state_dir / "runs.json")
+    monkeypatch.delenv("PUBLICATION_FAILURE", raising=False)
+
+    from scripts.refresh_publication import main as refresh_main
+
+    assert (
+        refresh_main(
+            [
+                "export",
+                "--data-dir",
+                str(paths.root),
+                "--out-dir",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    status = json.loads((out / "status.json").read_text(encoding="utf-8"))
+    assert status["state"] == "failed"
+    assert status["ok"] is False
+    assert "LastRunFailedError" in (status["error"] or "")
     assert not dashboard.exists()
     assert deployment_allowed("success") is True
 
