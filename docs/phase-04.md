@@ -72,7 +72,7 @@ python scripts/build_demo_data.py
 python -m http.server 3000 --directory site --bind 0.0.0.0
 ```
 
-Then open `http://localhost:3000`. With a live store, run `analyze and copy
+Then open `http://localhost:3000`. With a live store, run `analyze` and copy
 the three JSON files into `site/data/` (the refresh workflow does this copy
 automatically).
 
