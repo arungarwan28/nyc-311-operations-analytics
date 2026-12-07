@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NYC 311 Service Operations &amp; Response Time</title>
+  <meta name="description" content="24 months of NYC 311 request volume, resolution performance, complaint mix, and open-request aging.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='3' fill='%230f4c81'/%3E%3Cpath d='M4 11V6m4 5V3m4 8V8' stroke='%23fff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="demo-banner" class="banner banner-demo" role="status" hidden></div>
+
+  <header class="site-header">
+    <div class="wrap">
+      <p class="eyebrow">NYC 311 &middot; Service operations &amp; response time</p>
+      <h1>Where service requests wait</h1>
+      <p class="lede">
+        Twenty-four months of request volume, resolution performance,
+        complaint mix, and open-request aging from the official NYC 311
+        Service Requests dataset. Every figure comes from the published
+        Parquet marts; caveats travel with the numbers.
+      </p>
+      <dl class="meta" id="meta"></dl>
+    </div>
+  </header>
+
+  <div id="status-banner" class="banner" role="status" hidden></div>
+
+  <main class="wrap">
+    <section id="empty-state" class="card empty" hidden>
+      <h2>No published analysis yet</h2>
+      <p>
+        The dashboard reads <code>data/dashboard.json</code> and
+        <code>data/status.json</code>. When <code>dashboard.json</code> has not
+        been published, this page has nothing to show.
+      </p>
+      <p>
+        Run <code>python -m nyc311.cli analyze --data-dir data --out-dir site-data</code>
+        after the Phase 2 acceptance run, then serve the <code>site/</code>
+        folder with the JSON copied to <code>site/data/</code>.
+      </p>
+      <p id="empty-status" class="note"></p>
+    </section>
+
+    <div id="content" hidden>
+      <section class="kpi-grid" id="kpis" aria-label="Headline metrics"></section>
+
+      <section class="card" id="forecast-section">
+        <div class="card-head">
+          <h2>Next months</h2>
+          <p class="note">
+            A straight-line projection of complete months, shown beside the
+            observed series. It is a direction, not a target.
+          </p>
+        </div>
+        <div id="forecast"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Monthly volume and 30-day resolution</h2>
+          <p class="note">
+            Bars are detail requests by created month. The line is the share
+            of mature cohorts closed within 30 days; immature months have no
+            rate.
+          </p>
+        </div>
+        <div id="monthly-chart" class="chart"></div>
+        <p class="note" id="monthly-note"></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Recommendations</h2>
+          <p class="note">
+            Each item is triggered by published mart values and carries the
+            number that triggered it.
+          </p>
+        </div>
+        <div id="recommendations" class="card-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Agency performance</h2>
+          <p class="note">
+            Observed open share beside the mix-adjusted expectation. A
+            positive gap means more open work than the agency's complaint mix
+            predicts, not proven poor performance.
+          </p>
+        </div>
+        <div class="table-scroll">
+          <table id="agency-table">
+            <thead>
+              <tr>
+                <th scope="col">Agency</th>
+                <th scope="col" class="num">Requests</th>
+                <th scope="col" class="num">Open rate</th>
+                <th scope="col" class="num">Expected</th>
+                <th scope="col" class="num">Gap</th>
+                <th scope="col" class="num">Median</th>
+                <th scope="col" class="num">P90</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <p class="note" id="agency-note"></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Borough comparison</h2>
+          <p class="note">
+            Boroughs receive different complaint mixes and have different
+            reporting propensity; read the gap with that in mind.
+          </p>
+        </div>
+        <div class="table-scroll">
+          <table id="borough-table">
+            <thead>
+              <tr>
+                <th scope="col">Borough</th>
+                <th scope="col" class="num">Requests</th>
+                <th scope="col" class="num">Open rate</th>
+                <th scope="col" class="num">Expected</th>
+                <th scope="col" class="num">Gap</th>
+                <th scope="col" class="num">Median</th>
+                <th scope="col" class="num">P90</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Complaint mix</h2>
+          <p class="note">Share of detail requests by complaint type.</p>
+        </div>
+        <div id="complaint-mix" class="bars"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Open-request aging</h2>
+          <p class="note">
+            Open detail requests plus the pre-window open snapshot, grouped by
+            days since the request was created.
+          </p>
+        </div>
+        <div id="aging" class="bars"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Geographic hotspots</h2>
+          <p class="note">
+            The highest-volume ZIP and community-board combinations. Volume is
+            not a per-capita rate.
+          </p>
+        </div>
+        <div class="table-scroll">
+          <table id="geography-table">
+            <thead>
+              <tr>
+                <th scope="col">Borough</th>
+                <th scope="col">ZIP</th>
+                <th scope="col">Community board</th>
+                <th scope="col" class="num">Requests</th>
+                <th scope="col" class="num">Open rate</th>
+                <th scope="col" class="num">Median</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Data quality</h2>
+          <p class="note" id="quality-note"></p>
+        </div>
+        <div id="quality"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Findings</h2>
+          <p class="note">
+            Deterministic findings backed by mart values. They are
+            associations with caveats, not causal claims.
+          </p>
+        </div>
+        <div id="insights" class="card-list"></div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>How to read these numbers</h2>
+        </div>
+        <div id="definitions"></div>
+      </section>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>
+        Source: NYC Open Data, <em>311 Service Requests from 2020 to Present</em>
+        (<code>erm2-nwe9</code>).
+        <a href="https://data.cityofnewyork.us/Social-Services/311-Service-Requests-from-2020-to-Present/erm2-nwe9">Dataset page</a>.
+      </p>
+      <p class="note">
+        Built from Parquet marts with DuckDB. No request-level data is served
+        by this page, and no figures are estimates unless labeled.
+      </p>
+    </div>
+  </footer>
+
+  <script src="app.js"></script>
+</body>
+</html>

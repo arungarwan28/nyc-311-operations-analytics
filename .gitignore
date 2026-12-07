@@ -15,3 +15,7 @@ data/curated/
 data/mart/
 data/state/
 data/quarantine/
+demo-data/
+site-data/
+site/data/
+_site/

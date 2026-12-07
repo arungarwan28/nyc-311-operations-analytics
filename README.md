@@ -2,9 +2,9 @@
 
 A Data Analyst portfolio project built on the official NYC 311 service-request dataset. The target product is a public dashboard that shows request volume, resolution performance, borough and agency comparisons, open-request aging, geographic hotspots, trends, data-quality status, and business recommendations.
 
-**Current phase: Phase 2 — code-complete; live acceptance pending. Month math, the shared live-contract helper, the DuckDB store, checkpoint/run history, the no-write planner, the created-window CSV transport, the multi-month backfill loop, the open snapshot, catch-up, the daily `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation are implemented and covered by 288 tests. No Phase 2 backfill, snapshot, catch-up, or update has run live; the 24-month acceptance run on your machine, followed by two live updates (the second a no-op), is the remaining gate.**
+**Current phase: all six phases are code-complete; live data is pending. Phase 2 delivered month math, the shared live-contract helper, the DuckDB store, checkpoint/run history, the no-write planner, the created-window CSV transport, the multi-month backfill loop, the open snapshot, catch-up, the daily `update` with 60-day raw retention, the monthly-volume smoke mart, `status`, and global store validation (288-test baseline). Phase 3 adds the metric registry, full mart pack, data-quality monitor, deterministic insights, `dashboard.json`/`status.json`/`insights.json` exports, the `analyze` and `export-status` commands, and the SQL analysis pack. Phase 4 adds the dependency-free static dashboard in `site/`; Phase 5 adds the test, backfill, and refresh-and-publish workflows plus the Pages runbook; Phase 6 adds the labeled volume projection, evidence-backed recommendations, and the portfolio case study. The tree is covered by 354 tests. No Phase 2 backfill, snapshot, catch-up, or update has run live, so `analyze` has not produced live findings and the dashboard has only been rendered against a labeled synthetic build. The 24-month acceptance run on your machine, followed by two live updates (the second a no-op), remains the gate.**
 
-> **GitHub status (2026-12-03):** the project is published in the public GitHub repository `arungarwan28/nyc-311-operations-analytics`. PR #1 was squash-merged as `6d03bd6`; PR #2 was squash-merged as `88821fe`. The Phase 2 code at `8fa21bd` adds the incremental update/60-day retention slice, the smoke mart, `status`, global validation, and the catch-up failure-record/pending-history fixes, with 288 passing tests. The docs follow-up on this branch is the only change beyond that commit. The catch-up tail fix (`_catchup_end`) is already on `main` in `88821fe`. No deployment or GitHub Actions workflow has been run.
+> **GitHub status (2026-12-03):** the project is published in the public GitHub repository `arungarwan28/nyc-311-operations-analytics`. PR #1 was squash-merged as `6d03bd6`; PR #2 was squash-merged as `88821fe`. The Phase 2 code at `8fa21bd` adds the incremental update/60-day retention slice, the smoke mart, `status`, global validation, and the catch-up failure-record/pending-history fixes, with 288 passing tests at that commit. The working branch adds the analysis pipeline, marts, quality monitor, exports, SQL pack, static dashboard, automation workflows, forecast and recommendations, and 354 tests; it is not merged, and no workflow or deployment has run. The catch-up tail fix (`_catchup_end`) is already on `main` in `88821fe`. No deployment or GitHub Actions workflow has been run.
 
 ## Business question
 
@@ -48,7 +48,7 @@ The source republishes many rows under a single `:updated_at` timestamp. On 2026
 This means:
 
 - `:updated_at` is still the correct watermark, but a daily window can contain **hundreds of thousands of rows**, not a small new-request delta.
-- The pipeline must plan for roughly 10–12 API pages per daily run in a large window, with backoff and an optional Socrata app token.
+- The pipeline must plan for roughly 100–110 API pages per daily run in a large window at 5,000 rows per JSON page, with backoff and an optional Socrata app token.
 - Phase 2 must **compact** daily updates into deduplicated monthly Parquet partitions. Retaining and replaying every daily bulk batch forever would waste storage and time.
 - The 5,000-row local sample is a contract sample ordered by `:id`; it is not a representative analytical sample. The CLI reports `limited_by_sample_cap: true` and adds a warning.
 
@@ -85,7 +85,7 @@ python -m pip install -r requirements-dev.txt
 python -m pytest
 ```
 
-Expected: **288 passed**.
+Expected: **354 passed**.
 
 ### 4. Probe the live source contract (read-only)
 
@@ -152,7 +152,7 @@ python -m nyc311.cli update --dry-run
 python -m nyc311.cli update
 ```
 
-`update` requires a complete checkpoint and open snapshot from the 24-month run. It fetches the fixed `:updated_at` window from `watermark − 15 minutes` to the source update time, writes the cleaned batch under `raw/increments/<run_id>/`, routes it through the shared store, rebuilds `mart/monthly_volume.parquet`, validates the whole store, then advances the watermark. A failed run leaves the watermark unchanged and records a `failed` entry. A second identical update is a successful no-op. `--dry-run` prints the resolved window without writing checkpoint, history, curated data, or the mart; it still reads live metadata.
+`update` requires a complete checkpoint and open snapshot from the 24-month run. It fetches the fixed `:updated_at` window from `watermark − 15 minutes` to the source update time, writes the cleaned batch under `raw/increments/<run_id>/`, routes it through the shared store, rebuilds `mart/monthly_volume.parquet`, validates the whole store, then advances the watermark. A failure during the run leaves the watermark unchanged and records a `failed` entry; a preflight failure (checkpoint, contract, schema, or metadata) exits before a record is written, and the refresh workflow still publishes it as a failed status. A second identical update is a successful no-op. `--dry-run` prints the resolved window without writing checkpoint, history, curated data, or the mart; it still reads live metadata.
 
 ### 10. Inspect state
 
@@ -160,7 +160,31 @@ python -m nyc311.cli update
 python -m nyc311.cli status
 ```
 
-`status` is read-only. It prints checkpoint status, the watermark, partition months and row counts, snapshot and quarantine counts, mart freshness, the last successful and failed runs, and global validation problems. It exits 0 only when the backfill is complete, validation passes, and the mart is readable, non-empty, and has the full nine-column schema and a request total that reconciles with the current detail row count; an empty or incomplete directory exits 1 with the same JSON shape and no traceback.
+`status` is read-only. It prints checkpoint status, the watermark, partition months and row counts, snapshot and quarantine counts, mart freshness, the last successful and failed runs, and global validation problems. It exits 0 only when the backfill is complete, validation passes, and the mart is readable, non-empty, and has the full nine-column schema and a request total that reconciles with the current detail row count; an empty or incomplete directory exits 1 with the same JSON shape and no traceback. `status` does not require a non-empty `runs.json`; the verifier checks the last run and catch-up counts before the first update.
+
+### 11. Build Phase 3 analysis exports (live; not run yet)
+
+Run this only after the Phase 2 acceptance run has produced a complete checkpoint, open snapshot, and at least one successful update.
+
+```bash
+python -m nyc311.cli analyze
+python -m nyc311.cli export-status
+```
+
+Leave `--as-of` unset: it defaults to the NYC date of the run, which is what the open-aging bands and the forecast's complete-month cut need. Passing the backfill anchor would age live open requests against a past date.
+
+`analyze` verifies the Phase 2 gate, requires the fixed 24-month detail shape and every planned partition, validates the whole store, runs the quality monitor, writes ten Parquet marts under `data/mart/`, and writes `site-data/dashboard.json`, `site-data/insights.json`, and `site-data/status.json`. A failed or blocked analysis writes a `status.json` with `state: "failed"` before exiting non-zero, so the previous green status is not left in place. A critical quality failure stops publication. Warnings are published in `status.json` and on the dashboard. `export-status` writes the same status shape without building marts, so a failed or incomplete run still gets an honest failure page. It preserves an existing failed state, so a plain rerun cannot clear a failure; `--failure <message>` forces `state: failed` for a workflow-level failure. The refresh workflow gates the published-site cache save, assemble, upload, and deploy on the status step's success: a failed `export-status` writes a diagnostic fallback but publishes nothing. The store cache is saved when `update` succeeds, and configure, upload, and deploy each require the preceding publish step to succeed. `site-data/` is generated output and is ignored by Git; the workflow rebuilds it on the runner. The SQL pack in `sql/` runs against the produced marts; see [the Phase 3 plan](docs/phase-03-plan.md) and [implementation report](docs/phase-03.md).
+
+### 12. Preview the dashboard locally
+
+The static site reads three JSON files. With a live store, copy `site-data/*.json` into `site/data/`. Without one, build a labeled synthetic dataset:
+
+```bash
+python scripts/build_demo_data.py
+python -m http.server 3000 --directory site --bind 0.0.0.0
+```
+
+Open `http://localhost:3000`. The demo page carries a "Synthetic demo data" banner, and `scripts/build_demo_data.py` writes only ignored paths (`demo-data/` and `site/data/`). The site is plain HTML, CSS, and JavaScript with no build step and no runtime dependencies. The `refresh-and-publish` workflow performs the JSON copy and deploys `site/` to GitHub Pages; see [the Phase 5 runbook](docs/phase-05-runbook.md).
 
 ### Optional configuration
 
@@ -182,10 +206,20 @@ export NYC311_RAW_RETENTION_DAYS=60
 ├── nyc311/
 │   ├── backfill.py            # pure 24-month/open-snapshot planner
 │   ├── backfill_run.py        # detail/snapshot/catch-up executor: resume, commit, history
+│   ├── analysis.py            # Phase 3 gate, quality, marts, and JSON exports
+│   ├── exports.py             # dashboard/status builders and atomic JSON writer
 │   ├── incremental.py         # fixed-window catch-up/update: fetch, preflight, apply
-│   ├── marts.py               # DuckDB monthly-volume smoke mart
+│   ├── insights.py            # deterministic findings from the mart pack
+│   ├── marts.py               # monthly-volume smoke mart and full Phase 3 pack
+│   ├── publication.py         # status export, fallback status, gate mirror
+│   ├── metrics.py             # metric registry, aging bands, minimum-sample policy
+│   ├── forecast.py            # labeled linear volume projection
+│   ├── recommendations.py     # evidence-backed operational recommendations
+│   ├── quality.py             # critical store checks and warning-level data checks
 │   ├── checkpoint.py          # atomic checkpoint and bounded run history
-│   ├── cli.py                 # probe, sample, verify, backfill, update, status, config
+│   ├── cli.py                 # probe, sample, verify, backfill, update, analyze, export-status, status, config
+│   ├── coverage.py            # fixed 24-month accepted-store coverage gate
+│   ├── duckdb_utils.py        # shared SQL path-list and scalar helpers
 │   ├── config.py              # environment-driven settings
 │   ├── contract.py            # shared live metadata/system-field contract check
 │   ├── errors.py              # expected pipeline exceptions
@@ -205,10 +239,24 @@ export NYC311_RAW_RETENTION_DAYS=60
 │   ├── test_cli.py
 │   ├── test_config.py
 │   ├── test_contract.py
+│   ├── phase3_support.py
+│   ├── test_analysis.py
+│   ├── test_coverage.py
+│   ├── test_cli_phase3.py
+│   ├── test_exports.py
 │   ├── test_incremental.py
 │   ├── test_ingest.py
+│   ├── test_insights.py
 │   ├── test_marts.py
+│   ├── test_forecast.py
+│   ├── test_marts_phase3.py
+│   ├── test_metrics.py
+│   ├── test_recommendations.py
+│   ├── test_refresh_publication.py
+│   ├── test_site.py
 │   ├── test_periods.py
+│   ├── test_quality.py
+│   ├── test_sql_pack.py
 │   ├── test_schema.py
 │   ├── test_socrata.py
 │   ├── test_store.py
@@ -224,13 +272,41 @@ export NYC311_RAW_RETENTION_DAYS=60
 │   ├── phase-02-closeout-runbook.md
 │   ├── phase-02-incremental-slice.md
 │   ├── phase-02-plan.md
-│   └── phase-02.md
+│   ├── phase-02.md
+│   ├── phase-03-plan.md
+│   ├── phase-03.md
+│   ├── phase-04.md
+│   ├── phase-05-runbook.md
+│   ├── phase-06.md
+│   └── portfolio.md
+├── site/                      # Phase 4 static dashboard (HTML/CSS/JS)
+│   ├── index.html
+│   ├── app.js
+│   └── styles.css
+├── scripts/
+│   ├── build_demo_data.py     # synthetic demo store plus dashboard JSON
+│   └── refresh_publication.py # workflow publication steps and three-case replay
+├── .github/workflows/         # tests, backfill, refresh-and-publish
+├── site-data/                 # generated JSON; not committed
+│   ├── dashboard.json
+│   ├── insights.json
+│   └── status.json
+├── sql/
+│   ├── 01_executive_summary.sql
+│   ├── 02_resolution_by_agency.sql
+│   ├── 03_complaint_mix.sql
+│   ├── 04_borough_comparison.sql
+│   ├── 05_open_aging.sql
+│   ├── 06_geographic_hotspots.sql
+│   ├── 07_data_quality.sql
+│   └── README.md
 ├── .env.example
 ├── .gitignore
 ├── .python-version
 ├── pytest.ini
 ├── requirements.txt
-└── requirements-dev.txt
+├── requirements-dev.txt
+└── verify_phase2.py
 ```
 
 ## Target architecture
@@ -239,15 +315,16 @@ export NYC311_RAW_RETENTION_DAYS=60
 NYC Open Data (Socrata, erm2-nwe9)
         │  incremental :updated_at windows
         ▼
-GitHub Actions — daily schedule + manual dispatch (later phase)
+GitHub Actions — daily schedule + manual dispatch (Phase 5)
   Python: fetch → validate → compact into monthly Parquet
   DuckDB: deduplicate → UPSERT current requests → analytical marts
         │
         ├── deduplicated monthly Parquet and bounded raw audit files
-        ├── dashboard.json + status.json committed to the repo
+        ├── site-data/dashboard.json, insights.json, status.json
+        │   generated by analyze; ignored by Git
         └── data-quality/run history
         ▼
-Static dashboard (GitHub Pages or Freebuff Sites, later phase)
+Static dashboard (GitHub Pages workflow, Phase 5; not yet deployed)
   source update time, last successful run, failures, business insights
 ```
 
@@ -256,7 +333,7 @@ Key decisions:
 - **GitHub Actions** is the $0 scheduler and runner.
 - **DuckDB + Parquet** provides analytical SQL and UPSERT without a paid database.
 - **Monthly compaction** is required because the source bulk-republishes hundreds of thousands of rows in a daily window.
-- The dashboard is **static** and reads committed JSON. No Worker, PAT, D1, or mutable 1 GB database asset is required.
+- The dashboard is **static** and reads generated JSON. No Worker, PAT, D1, or mutable 1 GB database asset is required.
 - Manual refresh remains a deliberate GitHub Actions workflow-dispatch step, or a small optional Worker later if one-click refresh is truly required.
 
 ## Data definitions used now
@@ -297,23 +374,42 @@ Follow [the Phase 2 closeout runbook](docs/phase-02-closeout-runbook.md). After 
 
 Do not mark Phase 2 complete until every row is filled from a live run.
 
+## Live analysis acceptance (Phases 3–6)
+
+**Status: not accepted.** Fill this only after every Phase 2 row above is complete. The commands are steps 8.1–8.4 of [the closeout runbook](docs/phase-02-closeout-runbook.md), and the forecast decision rule is in step 8.3.
+
+| Item | Result |
+|---|---|
+| `analyze` command / run date / `meta.run_id` | TBD |
+| `status.json` state / quality status and warnings | TBD |
+| `meta.detail_rows` vs `summary.detail_requests` | TBD |
+| `summary.open_backlog` vs `open_aging` total | TBD |
+| `status.dashboard_run_id` vs `dashboard.json` `meta.run_id` | TBD |
+| Insights count / recommendation ids | TBD |
+| Forecast: months used / window / slope / R² | TBD |
+| Forecast decision (keep / demote / remove) | TBD |
+| Live dashboard banner / screenshot path | TBD |
+| SQL pack (seven files) against the marts | TBD |
+
+Phases 3–6 are code-complete but blocked on this gate for live output: `analyze` requires a complete Phase 2 store, so live findings and a live dashboard wait for it. Until then the whole surface runs against the labeled synthetic demo store.
+
 ## Roadmap
 
 | Phase | Deliverable | Status |
 |---|---|---|
 | 1 | Foundation, live schema/system-field proof, bounded Parquet sample, tests | Complete locally |
 | 2 | Initial backfill, monthly deduplicated Parquet partitions, DuckDB UPSERT/marts, checkpoint/run history | Code-complete — backfill/snapshot/catch-up, `update` + 60-day retention, smoke mart, `status`, global validation, 288 tests; live 24-month acceptance and two live updates pending on your machine |
-| 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Not started |
-| 4 | Static interactive dashboard with source/last-run/failure status | Not started |
-| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Not started; you execute Git and Actions |
-| 6 | Forecasting, recommendations, portfolio documentation and resume bullets | Not started |
+| 3 | Data-quality monitoring, EDA, business insights, SQL analysis pack | Code-complete on this branch — metric registry, full mart pack, quality monitor, insights, dashboard/status/insights JSON, `analyze`/`export-status`, SQL pack; live analysis blocked on Phase 2 acceptance |
+| 4 | Static interactive dashboard with source/last-run/failure status | Code-complete on this branch — dependency-free `site/` reads the three JSON exports, checks run ids, and states failures; rendered against the labeled synthetic build only |
+| 5 | GitHub Actions workflow, Pages/Sites configuration, runbook, secrets guidance | Code-complete on this branch — `tests`, `backfill`, and `refresh-and-publish` workflows plus the runbook; no workflow or deployment executed |
+| 6 | Forecasting, recommendations, portfolio documentation and resume bullets | Code-complete on this branch — labeled linear volume projection, evidence-backed recommendations, case study and resume bullets; live accuracy not measured |
 
 ## Limitations and non-goals for Phase 1
 
-- No warehouse, dashboard, forecasting, or GitHub automation yet; those are later phases.
+- Phase 1 deliberately omitted the warehouse, dashboard, forecasting, and GitHub automation; later phases add them (see Roadmap).
 - The local sample is capped and not representative of the full daily volume.
 - The dataset’s bulk-republish behavior means Phase 2 needs monthly compaction and a bounded raw retention policy.
-- Dataset metadata `rowsUpdatedAt` is second-precision and can lag the newest row-level `:updated_at` by tens of seconds. A window ending exactly at `rowsUpdatedAt` can omit sub-second rows from that final second and rows updated after the metadata snapshot; Phase 1’s sample is a contract sample, and Phase 2 will use its fixed upper bound plus overlap.
+- Dataset metadata `rowsUpdatedAt` is second-precision and can lag the newest row-level `:updated_at` by tens of seconds. A window ending exactly at `rowsUpdatedAt` can omit sub-second rows from that final second and rows updated after the metadata snapshot; Phase 1’s sample is a contract sample; the pipeline uses a fixed upper bound plus overlap.
 - The live `verify-window` diagnostic refuses windows above 1,000,000 rows; production completeness checks use the cheaper source count.
 - The HTTP client retries per request, but Phase 1 has no total wall-clock retry budget. Five attempts at a 60-second timeout can occupy several minutes per request; the scheduled Phase 5 job will add a bounded overall budget.
 - `closed_date` is administrative and does not always mean the underlying problem was fixed.
@@ -336,4 +432,11 @@ The dataset is public and contains no customer-identifying information. Historic
 - [Phase 2 implementation plan](docs/phase-02-plan.md)
 - [Phase 2 implementation report](docs/phase-02.md)
 - [Phase 2 closeout runbook](docs/phase-02-closeout-runbook.md)
+- [Phase 3 plan](docs/phase-03-plan.md)
+- [Phase 3 implementation report](docs/phase-03.md)
+- [Phase 4 dashboard report](docs/phase-04.md)
+- [Phase 5 automation and Pages runbook](docs/phase-05-runbook.md)
+- [Phase 6 forecast and recommendations report](docs/phase-06.md)
+- [Portfolio case study and resume bullets](docs/portfolio.md)
+- [SQL analysis pack](sql/README.md)
 - [Phase 2/3 follow-up tracker](docs/follow-up-tracker.md)

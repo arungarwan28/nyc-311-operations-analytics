@@ -1,0 +1,82 @@
+name: backfill
+
+# One-time (or full-repair) 24-month backfill. Run it once from the Actions tab
+# before enabling the daily refresh; the store is persisted in the Actions
+# cache and reused by refresh.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      as_of:
+        description: "NYC-local planning date (YYYY-MM-DD)"
+        required: true
+      months:
+        description: "Detail months to backfill (the accepted run uses 24)"
+        required: true
+        default: "24"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nyc311-store
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Restore store cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            data/curated
+            data/state
+            data/quarantine
+          key: nyc311-store-${{ github.run_id }}
+          restore-keys: |
+            nyc311-store-
+      - name: Run backfill
+        env:
+          SOCRATA_APP_TOKEN: ${{ secrets.SOCRATA_APP_TOKEN }}
+        run: |
+          python -m nyc311.cli backfill \
+            --as-of "${{ inputs.as_of }}" \
+            --months "${{ inputs.months }}"
+      - name: Verify the accepted store
+        id: verify
+        # `status` is not the post-backfill gate: the smoke mart is built by the
+        # first update, so `status` exits 1 until then. The verifier checks the
+        # checkpoint, every planned partition, the snapshot, and catch-up counts.
+        if: always() && hashFiles('data/state/checkpoint.json') != ''
+        run: python verify_phase2.py data
+      - name: Save accepted store cache
+        # Only a verified store may be restored by refresh.yml.
+        if: always() && hashFiles('data/state/checkpoint.json') != '' && steps.verify.outcome == 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/curated
+            data/state
+            data/quarantine
+          key: nyc311-store-accepted-${{ github.run_id }}
+      - name: Save resumable store cache
+        # A failed or unverified run keeps completed months resumable, but this
+        # cache is never restored by refresh.yml.
+        if: always() && hashFiles('data/state/checkpoint.json') != '' && steps.verify.outcome != 'success'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            data/curated
+            data/state
+            data/quarantine
+          key: nyc311-store-resume-${{ github.run_id }}
