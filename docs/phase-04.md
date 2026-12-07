@@ -72,7 +72,7 @@ python scripts/build_demo_data.py
 python -m http.server 3000 --directory site --bind 0.0.0.0
 ```
 
-Then open `http://localhost:3000`. With a live store, run `analyze` and copy
+Then open `http://localhost:3000`. With a live store, run `analyze and copy
 the three JSON files into `site/data/` (the refresh workflow does this copy
 automatically).
 
@@ -92,8 +92,7 @@ tree.
 - `python scripts/build_demo_data.py` — built a 6,370-row synthetic store,
   published ten marts plus the three JSON files, and rendered the page from
   them.
-- The page was served locally and its rendered text and charts were
-  inspected.
+- The page was served locally and its rendered text and charts were inspected.
 
 Not verified: live data, Safari/Firefox rendering, screen-reader output,
 Lighthouse scores, and Pages deployment. No deployment was run.
