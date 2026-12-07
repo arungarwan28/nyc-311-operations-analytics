@@ -1,7 +1,9 @@
 # Phase 3 plan — analytical marts, quality, and exports
 
-**Status:** implemented on the working branch; not yet run against a live
-accepted Phase 2 store. Phase 2 acceptance remains the entry gate. The F-1
+**Status:** implemented and merged on `main` (PR #4, `936bee5`); not yet run
+against a live accepted Phase 2 store. Phase 2 acceptance remains the entry gate.
+This plan records the Phase 3 scope; Phases 4–6 later delivered the dashboard,
+automation, and forecast/recommendations noted as out of scope below. The F-1
 (cohort censoring) and F-2 (case-mix standardization) follow-ups are included:
 monthly cohorts publish a mature 30-day closure rate, and agency/borough marts
 publish an indirectly standardized expected open rate.
@@ -11,11 +13,11 @@ publish an indirectly standardized expected open rate.
 Turn the accepted 24-month curated store into a small, auditable analytical
 product:
 
-- one metric contract shared by SQL, marts, documentation, and the future UI;
+- one metric contract shared by SQL, marts, documentation, and the dashboard;
 - marts that answer volume, resolution, mix, geography, and open-aging
   questions;
 - a data-quality monitor that fails closed;
-- deterministic JSON exports for the future dashboard;
+- deterministic JSON exports for the Phase 4 dashboard;
 - a read-only SQL analysis pack;
 - no live ingestion, scheduling, dashboard front end, or deployment.
 
@@ -159,7 +161,7 @@ also writable by `export-status` when the store is failed or incomplete.
 
 ### `site-data/insights.json`
 
-The dashboard's insights array as a standalone file for the future front end.
+The dashboard's insights array as a standalone file for the Phase 4 front end.
 
 All three are written temp-then-replace. The dashboard and status share the
 last successful update `run_id`; they do not invent a separate analysis run.
@@ -226,6 +228,6 @@ Live acceptance (after Phase 2 closeout):
 - Volume is not a per-capita rate.
 - The pre-window snapshot makes the `91+` band structurally older than the
   detail window.
-- The JSON exports are generated output. They are not committed by this branch
-  and no front end consumes them yet.
+- The JSON exports are generated output. They are not committed; the Phase 4
+dashboard consumes them.
 - No live Phase 3 result exists until the Phase 2 acceptance run is complete.
