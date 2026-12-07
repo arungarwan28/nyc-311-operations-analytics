@@ -124,7 +124,7 @@ On this branch, using Python 3.12.3 and the pinned development environment:
 
 ```text
 python -m pytest
-330 passed  # Phase 3 slice; the full tree reports 356
+330 passed  # Phase 3 slice; the full tree reports 357
 ```
 
 Also run:
@@ -133,7 +133,7 @@ Also run:
 python -m compileall -q nyc311
 ```
 
-The full tree reports 356 tests after Phases 4–6; the Phase 3 slice alone was
+The full tree reports 357 tests after Phases 4–6; the Phase 3 slice alone was
 330. No live Phase 2 or Phase 3 run was performed. The tests use synthetic stores
 built through the real `clean_page`, checkpoint, snapshot, and partition
 writers; they do not prove live Socrata behavior, current NYC data, or the

@@ -207,7 +207,7 @@ deploy them.
 - `python -m pytest tests/test_refresh_publication.py` covers the replay, the
   status-only deployment gate, the cancelled/skipped expression, the
   stale-dashboard guard, and the exact CLI wrappers used by the workflow.
-  The full suite reports **356 passed**.
+  The full suite reports **357 passed**.
 - `compileall` and `node --check site/app.js` pass locally.
 - `tests.yml` runs `pytest`, `compileall`, and `node --check site/app.js` on
   pull requests and pushes to `main`.
