@@ -1,6 +1,6 @@
 # Follow-up tracker — Phase 2 and Phase 3
 
-**Status: tracking only.** P2-2 and P2-3 are code-complete and tested at `8fa21bd`; P2-1 (live acceptance) is not started. Phase 3 is code-complete and landed on `main` (F-1, F-2, F-3, F-7, and F-8 done; F-4 through F-6 remain Phase 2 follow-ups), but no live analysis has run. Phases 4–6 are also code-complete and landed on `main`: the static dashboard, the Actions/Pages workflows, and the forecast, recommendations, and portfolio docs. The `tests` workflow has run and passed on PR #4, PR #6, and `main` at `936bee5` and `f7a56ca`; the `backfill`, `refresh`, and Pages workflows have not executed, and nothing has been deployed. P2 gates are in dependency order; Phase 3 items are ranked by value. Live runs, pushes, workflows, and deployments remain yours to approve and execute.
+**Status: tracking only.** P2-2 and P2-3 are code-complete and tested at `8fa21bd`; P2-1 (live acceptance) is not started. Phase 3 is code-complete and landed on `main` (F-1, F-2, F-3, F-7, and F-8 done; F-4 through F-6 remain Phase 2 follow-ups), but no live analysis has run. Phases 4–6 are also code-complete and landed on `main`: the static dashboard, the Actions/Pages workflows, and the forecast, recommendations, and portfolio docs. The `tests` workflow has run and passed on PR #4, PR #6, PR #7, and the corresponding `main` merge commits; the `backfill`, `refresh`, and Pages workflows have not executed, and nothing has been deployed. P2 gates are in dependency order; Phase 3 items are ranked by value. Live runs, pushes, workflows, and deployments remain yours to approve and execute.
 
 Derived 2026-12-03 from the Phase 2 closeout review and the Phase 3 planning notes; it records ranking and exit signals, not the plans.
 
@@ -39,7 +39,7 @@ Derived 2026-12-03 from the Phase 2 closeout review and the Phase 3 planning not
 | Phase | Deliverable | Evidence | Status |
 |---|---|---|---|
 | 4 | Static dashboard | `site/`, `tests/test_site.py`, labeled synthetic build via `scripts/build_demo_data.py` | code-complete; not deployed |
-| 5 | Automation and Pages | `.github/workflows/tests.yml`, `backfill.yml`, `refresh.yml`; `docs/phase-05-runbook.md` | code-complete; `tests` passed on PR #4, PR #6, and `main` at `936bee5` and `f7a56ca`; `backfill`, `refresh`, and Pages deployment not executed |
+| 5 | Automation and Pages | `.github/workflows/tests.yml`, `backfill.yml`, `refresh.yml`; `docs/phase-05-runbook.md` | code-complete; `tests` passed on PR #4, PR #6, PR #7, and the corresponding `main` merge commits; `backfill`, `refresh`, and Pages deployment not executed |
 | 6 | Forecast, recommendations, portfolio | `nyc311/forecast.py`, `nyc311/recommendations.py`, `tests/test_forecast.py`, `tests/test_recommendations.py`, `docs/portfolio.md` | code-complete; live accuracy not measured |
 
 The live gate is unchanged: the dashboard and every downstream export need the
