@@ -1,0 +1,33 @@
+name: docs-fix
+
+on:
+  push:
+    branches: [docs/status-consistency]
+
+permissions:
+  contents: write
+
+jobs:
+  fix:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fix Phase 4 text and remove helper
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+
+          path = Path("docs/phase-04.md")
+          text = path.read_text(encoding="utf-8")
+          broken = "run `analyze and copy"
+          fixed = "run `analyze` and copy"
+          if broken not in text:
+              raise SystemExit("broken text not found")
+          path.write_text(text.replace(broken, fixed), encoding="utf-8")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git rm .github/workflows/docs-fix.yml
+          git add docs/phase-04.md
+          git commit -m "Fix Phase 4 analysis command formatting"
+          git push origin HEAD:docs/status-consistency
