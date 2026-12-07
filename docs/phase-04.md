@@ -1,7 +1,9 @@
 # Phase 4 implementation report — static dashboard
 
-**Date:** 2026-12-06  
-**Base:** Phase 3 working branch  
+**Date:** 2026-12-06
+
+**Base:** Phase 3 tree on `phase3-6-live` (merged as `936bee5`)
+
 **Status:** code-complete; rendered against synthetic demo data, not a live store
 
 ## What changed
@@ -90,7 +92,8 @@ tree.
 - `python scripts/build_demo_data.py` — built a 6,370-row synthetic store,
   published ten marts plus the three JSON files, and rendered the page from
   them.
-- The page was served locally and its rendered text and charts were inspected.
+- The page was served locally and its rendered text and charts were
+  inspected.
 
 Not verified: live data, Safari/Firefox rendering, screen-reader output,
 Lighthouse scores, and Pages deployment. No deployment was run.

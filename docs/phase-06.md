@@ -1,7 +1,9 @@
 # Phase 6 implementation report — forecast, recommendations, portfolio
 
-**Date:** 2026-12-06  
-**Base:** Phase 3 working branch  
+**Date:** 2026-12-06
+
+**Base:** Phase 3 tree on `phase3-6-live` (merged as `936bee5`)
+
 **Status:** code-complete; outputs exercised on synthetic data only
 
 ## What changed
